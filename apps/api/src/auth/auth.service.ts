@@ -74,6 +74,20 @@ export class AuthService {
     return staff;
   }
 
+  /**
+   * May this person use the browser POS? Owner and Manager always; others
+   * only with "Can access POS" ticked. Read live, so un-ticking it (or
+   * deactivating the account) also ends sessions that are already open.
+   */
+  async canUsePos(staffId: string): Promise<boolean> {
+    const staff = await this.prisma.staff.findUnique({
+      where: { id: staffId },
+      select: { role: true, canAccessPos: true, isActive: true, deletedAt: true },
+    });
+    if (!staff || !staff.isActive || staff.deletedAt) return false;
+    return staff.role === 'OWNER' || staff.role === 'MANAGER' || staff.canAccessPos;
+  }
+
   async login(staff: { id: string; email: string; role: string; branchId: string; name: string; customRoleId?: string | null; branch: { name: string } }): Promise<LoginResponse> {
     const payload: JwtPayload = {
       sub: staff.id,

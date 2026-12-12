@@ -1,6 +1,9 @@
+import { useEffect, useState } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 
 import { useAuthStore } from './store/auth.store';
+import { api } from './lib/api';
+import { isDesktop } from './lib/print-receipt';
 import LoginPage from './pages/LoginPage';
 import PosLayout from './layouts/PosLayout';
 import OrderPage from './pages/OrderPage';
@@ -14,8 +17,45 @@ import PosPreReadyPage from './pages/PosPreReadyPage';
 import PosReservationsPage from './pages/PosReservationsPage';
 import CustomerDisplayPage from './pages/CustomerDisplayPage';
 
+const ACCESS_CHECK_MS = 5 * 60_000;
+
+/**
+ * Signs the person out when "Can access POS" is un-ticked for them, also
+ * when they were already logged in. Only a clear "no" from the server
+ * counts: a failed request must never end a shift.
+ */
+function usePosAccessCheck(isAuthenticated: boolean): string {
+  const [notice, setNotice] = useState('');
+  useEffect(() => {
+    // The desktop terminal has its own check at the lock screen.
+    if (!isAuthenticated || isDesktop()) return;
+    setNotice('');
+    const check = async () => {
+      const token = useAuthStore.getState().accessToken;
+      if (!token) return;
+      const userId = useAuthStore.getState().user?.id;
+      const res = await api.get<{ allowed?: boolean }>('/auth/pos-access').catch(() => null);
+      if (res?.allowed !== false || useAuthStore.getState().user?.id !== userId) return;
+      setNotice('POS access has been disabled for this account');
+      useAuthStore.getState().clearAuth();
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void check();
+    };
+    void check();
+    const timer = setInterval(() => void check(), ACCESS_CHECK_MS);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [isAuthenticated]);
+  return notice;
+}
+
 export default function App() {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const notice = usePosAccessCheck(isAuthenticated);
 
   // Customer-display runs on a separate device (second monitor / tablet)
   // and hits a public /orders/display/:tableId endpoint, so it has to
@@ -30,7 +70,7 @@ export default function App() {
   }
 
   if (!isAuthenticated) {
-    return <LoginPage />;
+    return <LoginPage notice={notice} />;
   }
 
   return (

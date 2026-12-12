@@ -8,6 +8,8 @@ export interface LoginDto {
   email: string;
   password: string;
   branchId?: string;
+  /** Set by the browser POS, so staff without POS access are refused. */
+  app?: 'pos';
 }
 
 export interface LoginResponse {

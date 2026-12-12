@@ -1,4 +1,4 @@
-import { Controller, Post, Body, UseGuards, Request, HttpCode } from '@nestjs/common';
+import { Controller, Get, Post, Body, UseGuards, Request, HttpCode, UnauthorizedException } from '@nestjs/common';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 
@@ -18,8 +18,18 @@ export class AuthController {
   @UseGuards(LocalAuthGuard)
   @Throttle({ default: { ttl: 900_000, limit: 5 } }) // 5 req / 15 min
   @ApiOperation({ summary: 'Login with email and password' })
-  login(@Request() req: { user: Parameters<AuthService['login']>[0] }, @Body() _dto: LoginDto) {
+  async login(@Request() req: { user: Parameters<AuthService['login']>[0] }, @Body() dto: LoginDto) {
+    if (dto.app === 'pos' && !(await this.authService.canUsePos(req.user.id))) {
+      throw new UnauthorizedException('POS access has been disabled for this account');
+    }
     return this.authService.login(req.user);
+  }
+
+  @Get('pos-access')
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Browser POS: may the signed-in person still use the POS?' })
+  async posAccess(@CurrentUser() user: JwtPayload) {
+    return { allowed: await this.authService.canUsePos(user.sub) };
   }
 
   @Post('refresh')

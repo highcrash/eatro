@@ -4,7 +4,7 @@ import type { LoginResponse } from '@restora/types';
 import { useAuthStore } from '../store/auth.store';
 import { api } from '../lib/api';
 
-export default function LoginPage() {
+export default function LoginPage({ notice = '' }: { notice?: string }) {
   const setAuth = useAuthStore((s) => s.setAuth);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -16,7 +16,7 @@ export default function LoginPage() {
     setError('');
     setLoading(true);
     try {
-      const res = await api.post<LoginResponse>('/auth/login', { email, password });
+      const res = await api.post<LoginResponse>('/auth/login', { email, password, app: 'pos' });
       setAuth(res.user, res.accessToken, res.refreshToken);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed');
@@ -61,7 +61,7 @@ export default function LoginPage() {
             className="w-full bg-theme-bg rounded-theme px-4 py-3 text-sm text-theme-text mb-2 focus:outline-none focus:ring-2 focus:ring-theme-accent/30 border border-transparent focus:border-theme-accent/40"
           />
 
-          <p className="text-xs text-theme-danger mb-4 min-h-[16px]">{error || '\u00a0'}</p>
+          <p className="text-xs text-theme-danger mb-4 min-h-[16px]">{error || notice || '\u00a0'}</p>
 
           <button
             type="submit"
