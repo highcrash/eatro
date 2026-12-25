@@ -250,20 +250,24 @@ export class PayrollService {
     const halfDaysPerAbsent = staff.salaryStructure?.halfDaysPerAbsent ?? 2;
 
     let baseSalary = dto.baseSalary;
+    // Everything on a payroll is in PAISA, as the dialog sends it. Salary
+    // structure amounts are typed and stored in TAKA, so they are converted
+    // here, once.
     let structureDeductions = 0;
     let structureSnapshot: unknown = null;
     if (staff.salaryStructure) {
       const earnings = staff.salaryStructure.components
         .filter((c) => c.type === 'EARNING')
         .reduce((s, c) => s + c.amount.toNumber(), 0);
-      structureDeductions = staff.salaryStructure.components
+      const deductions = staff.salaryStructure.components
         .filter((c) => c.type === 'DEDUCTION')
         .reduce((s, c) => s + c.amount.toNumber(), 0);
+      structureDeductions = Math.round(deductions * 100);
       // Use admin-typed baseSalary as override if it differs from
       // structure earnings (e.g. one-off salary review for this run);
       // otherwise pull from the structure.
       if (dto.baseSalary == null || dto.baseSalary === 0) {
-        baseSalary = earnings;
+        baseSalary = Math.round(earnings * 100);
       }
       structureSnapshot = {
         id: staff.salaryStructure.id,
@@ -276,7 +280,10 @@ export class PayrollService {
           amount: c.amount.toNumber(),
         })),
         derivedEarnings: earnings,
-        derivedDeductions: structureDeductions,
+        derivedDeductions: deductions,
+        // Components above are in taka. Payrolls without this line were made
+        // before the paisa fix and cut only 1/100 of the deductions.
+        deductedPaisa: structureDeductions,
       };
     }
 

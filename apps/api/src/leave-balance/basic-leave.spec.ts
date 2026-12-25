@@ -94,6 +94,7 @@ describe('basic leave with the device, leave applications and salary', () => {
     await prisma.activityLog.deleteMany({ where: ids });
     await prisma.staff.deleteMany({ where: ids });
     await prisma.leaveRule.deleteMany({ where: ids });
+    await prisma.salaryStructure.deleteMany({ where: ids });
     await prisma.branchSetting.deleteMany({ where: ids });
     await prisma.branch.delete({ where: { id: branchId } });
     await prisma.$disconnect();
@@ -189,6 +190,22 @@ describe('basic leave with the device, leave applications and salary', () => {
     for (const n of [8, 9, 10]) await attendance.mark(user, { staffId: s.id, date: at(n), status: 'ABSENT' } as never);
     const full = await pay();
     expect([full.unusedLeaveDays, full.daysAbsent, Number(full.deductions), Number(full.bonuses)]).toEqual([0, 1, 100_000, 0]);
+  });
+
+  it('cuts salary structure deductions in full: taka in the structure, paisa on the payroll', async () => {
+    const s = await makeStaff('jamal', null);
+    const structure = await prisma.salaryStructure.create({
+      data: { branchId, name: 'Waiter', components: { create: [{ name: 'Basic', type: 'EARNING', amount: 15_000 }, { name: 'Fund', type: 'DEDUCTION', amount: 500 }] } },
+    });
+    await prisma.staff.update({ where: { id: s.id }, data: { salaryStructureId: structure.id } });
+    const period = { staffId: s.id, periodStart: at(1), periodEnd: isoDay(monthEnd(month)) };
+    // The dialog shows taka and sends paisa.
+    expect(await payroll.getPrefillForStaff(branchId, s.id)).toMatchObject({ baseSalary: 15_000, structure: { deductions: 500 } });
+    // Salary from the dialog, and from the structure when none is sent.
+    for (const baseSalary of [1_500_000, 0]) {
+      const p = await payroll.generate(branchId, { ...period, baseSalary, deductions: 10_000 } as never);
+      expect([Number(p.baseSalary), Number(p.deductions), Number(p.netPayable)]).toEqual([1_500_000, 60_000, 1_440_000]);
+    }
   });
 
   it('works for staff without a device, whose absences are set by hand', async () => {
