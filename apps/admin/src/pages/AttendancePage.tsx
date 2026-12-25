@@ -271,9 +271,9 @@ export default function AttendancePage() {
                       </td>
                       <td className="px-4 py-3">
                         {row?.autoLeave ? (
-                          <span title={row.autoLeave === 'SAVED' ? 'Approved saved leave' : 'Paid leave given automatically by the leave rule'}
+                          <span title={row.autoLeave === 'BASIC' ? 'Paid leave given automatically by the leave rule' : 'From an approved leave application'}
                             className="font-body text-[10px] tracking-widest uppercase px-2 py-0.5 bg-[#CE93D8]/20 text-[#CE93D8]">
-                            {row.autoLeave === 'SAVED' ? 'Saved leave' : 'Auto PL'}
+                            {row.autoLeave === 'SAVED' ? 'Saved leave' : row.autoLeave === 'LEAVE' ? 'Approved leave' : 'Auto PL'}
                           </span>
                         ) : row?.manualOverride ? (
                           <span title="Admin hand-set this row — Tipsoi sync skips it. Click ↻ to restore."
@@ -383,8 +383,8 @@ export default function AttendancePage() {
                     <td className="px-4 py-3 text-[#AB47BC] font-body text-xs">{(s as any).sickLeave || 0}</td>
                     <td className="px-4 py-3 text-[#66BB6A] font-body text-xs">{(s as any).festivalLeave || 0}</td>
                     <td className="px-4 py-3 text-white font-body text-sm">{s.present + s.late + s.halfDay + s.absent + ((s as any).paidLeave || 0) + ((s as any).sickLeave || 0) + ((s as any).festivalLeave || 0)}</td>
-                    <td className="px-4 py-3 text-[#CE93D8] font-body text-xs">{leave ? `${leave.basicUsed} / ${leave.basicPerMonth}` : '—'}</td>
-                    <td className="px-4 py-3 text-[#4CAF50] font-body text-xs">{leave ? leave.savedAvailable : '—'}</td>
+                    <td className="px-4 py-3 text-[#CE93D8] font-body text-xs">{leave?.basicPerMonth != null ? `${leave.basicUsed} / ${leave.basicPerMonth}` : '—'}</td>
+                    <td className="px-4 py-3 text-[#4CAF50] font-body text-xs">{leave?.basicPerMonth != null ? leave.savedAvailable : '—'}</td>
                   </tr>
                   );
                 })}
@@ -506,7 +506,7 @@ export default function AttendancePage() {
                         ) : <span className="text-[#444] text-xs">—</span>}
                       </td>
                       <td className="px-4 py-2 text-[#666] font-body text-[10px] tracking-widest uppercase">
-                        {row?.autoLeave === 'SAVED' ? 'Saved leave' : row?.autoLeave ? 'Auto PL' : row?.manualOverride ? 'Override' : row?.source === 'TIPSOI' ? 'Tipsoi' : row ? 'Manual' : '—'}
+                        {row?.autoLeave === 'SAVED' ? 'Saved leave' : row?.autoLeave === 'LEAVE' ? 'Approved leave' : row?.autoLeave ? 'Auto PL' : row?.manualOverride ? 'Override' : row?.source === 'TIPSOI' ? 'Tipsoi' : row ? 'Manual' : '—'}
                       </td>
                       <td className="px-4 py-2 text-[#999] font-body text-xs">{row?.notes ?? ''}</td>
                     </tr>

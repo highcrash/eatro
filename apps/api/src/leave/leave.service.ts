@@ -79,8 +79,16 @@ export class LeaveService {
       data: { status: 'APPROVED', reviewedById: reviewerId, reviewedAt: new Date() },
       include: { staff: { select: { id: true, name: true, role: true } }, reviewedBy: { select: { id: true, name: true } } },
     });
-    if (leave.type === 'SAVED' || leave.type === 'UNPAID') {
-      await this.basicLeave.apply({ branchId, staffIds: [leave.staffId], from: leave.startDate, to: leave.endDate });
+    // The days show as leave in the attendance at once, future ones too.
+    await this.basicLeave.apply({
+      branchId,
+      staffIds: [leave.staffId],
+      from: leave.startDate,
+      to: leave.endDate,
+      ...(leave.type !== 'UNPAID' ? { approved: { start: leave.startDate, end: leave.endDate } } : {}),
+    });
+    if (await this.basicLeave.salaryApproved(leave.staffId, leave.startDate, leave.endDate)) {
+      balanceWarning = [balanceWarning, 'The salary for some of these days is already approved, so their attendance did not change.'].filter(Boolean).join(' ');
     }
     return { ...updated, balanceAfter, balanceWarning, requestedDays: days };
   }

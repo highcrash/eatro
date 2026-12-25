@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 
 import { PrismaService } from '../prisma/prisma.service';
-import { addMonths, daysBetween, firstMonth, isoDay, LeaveRow, monthEnd, monthStart, planMonth, planOf, savedDays } from './basic-leave';
+import { addMonths, Covered, daysBetween, firstMonth, isoDay, LeaveRow, monthEnd, monthStart, planMonth, planOf, savedDays, usesMonthlyDay } from './basic-leave';
 
 const WORKED = ['PRESENT', 'LATE', 'HALF_DAY'];
 
@@ -11,8 +11,9 @@ export function branchToday(timezone: string): Date {
 }
 
 /**
- * Turns absences into paid leave by the staff member's leave rule, so no
- * one has to go through the attendance at the end of the month. Safe to run
+ * Marks approved leave in the attendance, and turns other absences into
+ * paid leave by the staff member's leave rule, so no one has to go through
+ * the attendance at the end of the month. Safe to run
  * any number of times. Days inside an approved or paid payroll are never
  * changed.
  */
@@ -20,19 +21,22 @@ export function branchToday(timezone: string): Date {
 export class BasicLeaveService {
   constructor(private readonly prisma: PrismaService) {}
 
-  /** Applies the rule to whole months from `from` (default: when the rule starts) to `to`. Returns the days changed. */
-  async apply(scope: { branchId?: string; staffIds?: string[]; from?: Date; to?: Date }): Promise<number> {
+  /**
+   * Whole months from `from` (default: when the rule starts) to `to`.
+   * `approved` is a leave that was approved just now: that overrules an
+   * absence an admin had set by hand on its days. Returns the days changed.
+   */
+  async apply(scope: { branchId?: string; staffIds?: string[]; from?: Date; to?: Date; approved?: { start: Date; end: Date } }): Promise<number> {
     const staff = await this.prisma.staff.findMany({
-      where: { deletedAt: null, leaveRuleId: { not: null }, ...(scope.branchId ? { branchId: scope.branchId } : {}), ...(scope.staffIds ? { id: { in: scope.staffIds } } : {}) },
+      where: { deletedAt: null, ...(scope.branchId ? { branchId: scope.branchId } : {}), ...(scope.staffIds ? { id: { in: scope.staffIds } } : {}) },
       select: { id: true, branchId: true, tipsoiPersonId: true, leaveRule: true },
     });
     const device = new Map<string, boolean>();
     let changed = 0;
     for (const s of staff) {
       const plan = planOf(s.leaveRule);
-      if (!plan) continue;
-      const asked = scope.from ? monthStart(scope.from) : plan.basicFrom;
-      const from = asked > plan.basicFrom ? asked : plan.basicFrom;
+      const from = scope.from ? monthStart(scope.from) : plan?.basicFrom;
+      if (!from) continue;
       const to = scope.to ? monthEnd(scope.to) : undefined;
       if (to && to < from) continue;
       if (!device.has(s.branchId)) {
@@ -44,21 +48,34 @@ export class BasicLeaveService {
       const byDevice = device.get(s.branchId)! && !!s.tipsoiPersonId;
       const range = { gte: from, ...(to ? { lte: to } : {}) };
       const [leaves, payrolls] = await Promise.all([
-        this.prisma.leaveApplication.findMany({ where: { staffId: s.id, status: 'APPROVED', type: { in: ['SAVED', 'UNPAID'] }, endDate: { gte: from } }, select: { type: true, startDate: true, endDate: true } }),
+        this.prisma.leaveApplication.findMany({ where: { staffId: s.id, status: 'APPROVED', endDate: { gte: from }, ...(to ? { startDate: { lte: to } } : {}) }, select: { type: true, startDate: true, endDate: true }, orderBy: { createdAt: 'asc' } }),
         this.prisma.payroll.findMany({ where: { staffId: s.id, status: { in: ['APPROVED', 'PAID'] }, periodEnd: { gte: from } }, select: { periodStart: true, periodEnd: true } }),
       ]);
       const locked = (d: Date) => payrolls.some((p) => p.periodStart <= d && d <= p.periodEnd);
-      const datesOf = (type: string) => new Set(leaves.filter((l) => l.type === type).flatMap((l) => daysBetween(l.startDate, l.endDate)).map(isoDay));
-      const saved = datesOf('SAVED');
-      const unpaid = datesOf('UNPAID');
+      const covered = new Map<string, Covered>();
+      const unpaid = new Set<string>();
+      for (const l of leaves) {
+        for (const d of daysBetween(l.startDate, l.endDate).map(isoDay)) {
+          if (l.type === 'UNPAID') unpaid.add(d);
+          else if (!covered.has(d)) covered.set(d, { status: l.type === 'SICK' ? 'SICK_LEAVE' : 'PAID_LEAVE', kind: l.type === 'SAVED' ? 'SAVED' : 'LEAVE' });
+        }
+      }
 
       let rows: LeaveRow[] = await this.rows(s.id, range);
+      if (scope.approved) {
+        const { start, end } = scope.approved;
+        const own = rows.filter((r) => r.status === 'ABSENT' && r.manualOverride && r.date >= start && r.date <= end && !locked(r.date));
+        if (own.length > 0) {
+          await this.prisma.attendance.updateMany({ where: { id: { in: own.map((r) => r.id) } }, data: { manualOverride: false } });
+          rows = await this.rows(s.id, range);
+        }
+      }
       const have = new Set(rows.map((r) => isoDay(r.date)));
-      const missing = [...saved].map((d) => new Date(`${d}T00:00:00.000Z`)).filter((d) => d >= from && (!to || d <= to) && !have.has(isoDay(d)) && !locked(d));
+      const missing = [...covered.keys()].map((d) => new Date(`${d}T00:00:00.000Z`)).filter((d) => d >= from && (!to || d <= to) && !have.has(isoDay(d)) && !locked(d));
       if (missing.length > 0) {
         // Shows the leave in the sheet ahead of time; a clock-in that day still replaces it.
         const made = await this.prisma.attendance.createMany({
-          data: missing.map((date) => ({ branchId: s.branchId, staffId: s.id, date, status: 'PAID_LEAVE' as const, autoLeave: 'SAVED' as const })),
+          data: missing.map((date) => ({ branchId: s.branchId, staffId: s.id, date, status: covered.get(isoDay(date))!.status, autoLeave: covered.get(isoDay(date))!.kind })),
           skipDuplicates: true,
         });
         changed += made.count;
@@ -70,12 +87,13 @@ export class BasicLeaveService {
         const key = isoDay(r.date).slice(0, 7);
         months.set(key, [...(months.get(key) ?? []), r]);
       }
-      const isFixed = (r: LeaveRow) => locked(r.date) || (byDevice && r.manualOverride && r.autoLeave === null && !saved.has(isoDay(r.date)));
-      for (const month of months.values()) {
-        for (const c of planMonth(month, plan.basicPerMonth, saved, unpaid, isFixed)) {
+      const isFixed = (r: LeaveRow) => locked(r.date) || (byDevice && r.manualOverride && r.autoLeave === null && r.status === 'ABSENT');
+      for (const [key, month] of months) {
+        const perMonth = plan && key >= isoDay(plan.basicFrom).slice(0, 7) ? plan.basicPerMonth : null;
+        for (const c of planMonth(month, perMonth, covered, unpaid, isFixed)) {
           const was = month.find((r) => r.id === c.id)!;
           // Only when nobody changed the day in the meantime.
-          const res = await this.prisma.attendance.updateMany({ where: { id: c.id, status: was.status as never, autoLeave: was.autoLeave, manualOverride: was.manualOverride }, data: { status: c.status, autoLeave: c.autoLeave } });
+          const res = await this.prisma.attendance.updateMany({ where: { id: c.id, status: was.status as never, autoLeave: was.autoLeave, manualOverride: was.manualOverride }, data: { status: c.status as never, autoLeave: c.autoLeave } });
           changed += res.count;
         }
       }
@@ -85,6 +103,11 @@ export class BasicLeaveService {
 
   private rows(staffId: string, date: { gte: Date; lte?: Date }) {
     return this.prisma.attendance.findMany({ where: { staffId, date }, select: { id: true, date: true, status: true, autoLeave: true, manualOverride: true } });
+  }
+
+  /** True when a salary for some of these days is already approved, so they can't change. */
+  async salaryApproved(staffId: string, start: Date, end: Date): Promise<boolean> {
+    return (await this.prisma.payroll.count({ where: { staffId, status: { in: ['APPROVED', 'PAID'] }, periodStart: { lte: end }, periodEnd: { gte: start } } })) > 0;
   }
 
   /** Approved saved-leave days, less the ones the person worked after all. */
@@ -103,8 +126,7 @@ export class BasicLeaveService {
     if (!staff || !plan || plan.savedPerMonth <= 0) throw new BadRequestException('Saved leave is not switched on in this staff member\'s leave rule');
     const overlap = await this.prisma.leaveApplication.count({ where: { staffId, status: 'APPROVED', type: 'SAVED', startDate: { lte: end }, endDate: { gte: start } } });
     if (overlap > 0) throw new BadRequestException(`${staff.name} already has saved leave approved on some of these days`);
-    const paidOut = await this.prisma.payroll.count({ where: { staffId, status: { in: ['APPROVED', 'PAID'] }, periodStart: { lte: end }, periodEnd: { gte: start } } });
-    if (paidOut > 0) throw new BadRequestException(`The salary for some of these days is already approved, so saved leave can't change it`);
+    if (await this.salaryApproved(staffId, start, end)) throw new BadRequestException(`The salary for some of these days is already approved, so saved leave can't change it`);
     const has = savedDays(plan, staff.hireDate, start);
     const free = has.unlocked - (await this.savedUsed(staffId));
     const asked = daysBetween(start, end).length;
@@ -136,28 +158,33 @@ export class BasicLeaveService {
       if (today < end) { skip('the month is not over'); continue; }
       const rows = await this.prisma.attendance.findMany({ where: { staffId, date: { gte: m, lte: end } }, select: { status: true, autoLeave: true } });
       if (rows.length === 0) { skip('no attendance'); continue; }
-      const off = rows.filter((r) => r.status === 'ABSENT' || (r.status === 'PAID_LEAVE' && r.autoLeave !== 'SAVED')).length;
+      const off = rows.filter((r) => r.status === 'ABSENT' || usesMonthlyDay(r)).length;
       days += Math.max(0, plan.basicPerMonth - off);
     }
     const note = [days > 0 ? `Unused leave: ${days}d paid as overtime` : null, skipped.length > 0 ? `No unused-leave overtime for ${skipped.join(', ')}` : null].filter(Boolean).join('. ');
     return { days, note: note || null };
   }
 
-  /** Per staff: paid days used in a month, and saved days today. */
+  /** Every active staff member: monthly paid days used, saved days today, and what is left of each other leave type. */
   async overview(branchId: string, month?: string) {
     const branch = await this.prisma.branch.findUniqueOrThrow({ where: { id: branchId }, select: { timezone: true } });
     const today = branchToday(branch.timezone || 'Asia/Dhaka');
     if (month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new BadRequestException('month must be YYYY-MM');
     const from = month ? new Date(`${month}-01T00:00:00.000Z`) : monthStart(today);
     const staff = await this.prisma.staff.findMany({
-      where: { branchId, deletedAt: null, isActive: true, leaveRuleId: { not: null } },
-      select: { id: true, name: true, hireDate: true, leaveRule: true },
+      where: { branchId, deletedAt: null, isActive: true },
+      select: { id: true, name: true, hireDate: true, leaveRule: true, leaveBalances: { select: { leaveType: true, balance: true } } },
       orderBy: { name: 'asc' },
     });
     const out = [];
     for (const s of staff) {
       const plan = planOf(s.leaveRule);
-      if (!plan) continue;
+      const left = (type: string) => s.leaveBalances.find((b) => b.leaveType === type)?.balance.toNumber() ?? null;
+      const balances = { annualLeft: left('ANNUAL'), sickLeft: left('SICK'), casualLeft: left('CASUAL') };
+      if (!plan) {
+        out.push({ staffId: s.id, name: s.name, basicPerMonth: null, basicUsed: 0, savedAvailable: 0, savedWaiting: 0, nextUnlockOn: null, ...balances });
+        continue;
+      }
       const used = await this.prisma.attendance.count({ where: { staffId: s.id, date: { gte: from, lte: monthEnd(from) }, status: 'PAID_LEAVE', OR: [{ autoLeave: null }, { autoLeave: 'BASIC' }] } });
       const has = savedDays(plan, s.hireDate, today);
       out.push({
@@ -168,6 +195,7 @@ export class BasicLeaveService {
         savedAvailable: Math.max(0, has.unlocked - (await this.savedUsed(s.id))),
         savedWaiting: has.waiting,
         nextUnlockOn: plan.savedPerMonth > 0 ? isoDay(has.nextUnlockOn) : null,
+        ...balances,
       });
     }
     return out;

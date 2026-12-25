@@ -6,8 +6,9 @@ import { LeaveService } from '../leave/leave.service';
 import { PayrollService } from '../payroll/payroll.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { TipsoiSyncService } from '../tipsoi/tipsoi.sync.service';
-import { addMonths, BasicPlan, daysBetween, isoDay, LeaveRow, monthEnd, planMonth, savedDays } from './basic-leave';
+import { addMonths, BasicPlan, Covered, daysBetween, isoDay, LeaveRow, monthEnd, planMonth, savedDays } from './basic-leave';
 import { BasicLeaveService, branchToday } from './basic-leave.service';
+import { LeaveBalanceService } from './leave-balance.service';
 
 jest.setTimeout(60_000);
 const day = (s: string) => new Date(`${s}T00:00:00.000Z`);
@@ -16,7 +17,8 @@ describe('basic leave rules', () => {
   const plan: BasicPlan = { basicPerMonth: 3, savedPerMonth: 1, savedUnlockMonths: 4, basicFrom: day('2026-01-01') };
   const row = (n: number, over: Partial<LeaveRow> = {}): LeaveRow => ({ id: `d${n}`, date: new Date(Date.UTC(2026, 0, n)), status: 'ABSENT', autoLeave: null, manualOverride: false, ...over });
   const run = (rows: LeaveRow[], saved: string[] = [], unpaid: string[] = [], fixed: (r: LeaveRow) => boolean = () => false) => {
-    const changes = planMonth(rows, 3, new Set(saved), new Set(unpaid), fixed);
+    const covered = new Map(saved.map((d): [string, Covered] => [d, { status: 'PAID_LEAVE', kind: 'SAVED' }]));
+    const changes = planMonth(rows, 3, covered, new Set(unpaid), fixed);
     return rows.map((r) => ({ ...r, ...(changes.find((c) => c.id === r.id) ?? {}) }));
   };
   const paid = (rows: LeaveRow[]) => rows.filter((r) => r.status === 'PAID_LEAVE').map((r) => r.id);
@@ -38,7 +40,7 @@ describe('basic leave rules', () => {
     const rows = run([row(20), row(2), row(9), row(5), row(6, { status: 'PRESENT' })]);
     expect(paid(rows).sort()).toEqual(['d2', 'd5', 'd9']);
     expect(rows.find((r) => r.id === 'd20')!.status).toBe('ABSENT');
-    expect(planMonth(rows, 3, new Set(), new Set(), () => false)).toEqual([]);
+    expect(planMonth(rows, 3, new Map(), new Set(), () => false)).toEqual([]);
   });
 
   it('counts paid leave set by hand, and never takes a paid day back for an extra one', () => {
@@ -64,7 +66,8 @@ describe('basic leave with the device, leave applications and salary', () => {
   const sync = new TipsoiSyncService(prisma, { fetchLogs: async () => logs } as never, basic);
   const rules = new LeaveRuleService(prisma, log, basic);
   const attendance = new AttendanceService(prisma, sync, log, basic);
-  const leave = new LeaveService(prisma, {} as never, basic);
+  const balances = new LeaveBalanceService(prisma, log);
+  const leave = new LeaveService(prisma, balances, basic);
   const payroll = new PayrollService(prisma, {} as never, basic);
 
   const today = branchToday('Asia/Dhaka');
@@ -216,6 +219,56 @@ describe('basic leave with the device, leave applications and salary', () => {
     const got: string[] = [];
     for (const n of [1, 2, 3, 4]) got.push((await attendance.mark(user, { staffId: s.id, date: at(n), status: 'ABSENT' } as never)).status);
     expect(got).toEqual(['PAID_LEAVE', 'PAID_LEAVE', 'PAID_LEAVE', 'ABSENT']);
+  });
+
+  it('marks approved annual and sick leave, without using the 3 monthly days', async () => {
+    const s = await makeStaff('nasir', 'p9');
+    const rule = (await rules.findAll(branchId))[0];
+    await prisma.staff.update({ where: { id: s.id }, data: { leaveRuleId: rule.id } });
+    await balances.adjust(branchId, user, { staffId: s.id, leaveType: 'ANNUAL', delta: 10, reason: 'test' });
+    await balances.adjust(branchId, user, { staffId: s.id, leaveType: 'SICK', delta: 5, reason: 'test' });
+    // Absent on the 3rd to the 12th; at work on the other days.
+    logs = daysBetween(month, monthEnd(month)).filter((d) => d.getUTCDate() < 3 || d.getUTCDate() > 12).map((d) => ({ uid: isoDay(d), person_identifier: 'p9', logged_time: `${isoDay(d)} 10:00:00` }));
+    await sync.syncRange(branchId, month, monthEnd(month));
+    const show = async () => Object.fromEntries([...(await statuses(s.id))].filter(([d]) => d >= at(3) && d <= at(12)).map(([d, r]) => [Number(d.slice(8)), `${r.status}/${r.autoLeave}`]));
+    // One day an admin already marked PL by hand, and one refused.
+    await attendance.mark(user, { staffId: s.id, date: at(3), status: 'PAID_LEAVE' } as never);
+    await attendance.mark(user, { staffId: s.id, date: at(12), status: 'ABSENT' } as never);
+
+    const approve = async (type: 'ANNUAL' | 'SICK', a: number, b: number) => leave.approve((await leave.create(branchId, { staffId: s.id, type, startDate: at(a), endDate: at(b) })).id, branchId, staffId);
+    await approve('ANNUAL', 3, 6);
+    await approve('SICK', 7, 8);
+    expect(await show()).toEqual({
+      3: 'PAID_LEAVE/LEAVE', 4: 'PAID_LEAVE/LEAVE', 5: 'PAID_LEAVE/LEAVE', 6: 'PAID_LEAVE/LEAVE',
+      7: 'SICK_LEAVE/LEAVE', 8: 'SICK_LEAVE/LEAVE',
+      9: 'PAID_LEAVE/BASIC', 10: 'PAID_LEAVE/BASIC', 11: 'PAID_LEAVE/BASIC', // still 3 monthly days
+      12: 'ABSENT/null',
+    });
+    expect((await basic.overview(branchId, at(1).slice(0, 7))).find((x) => x.staffId === s.id)).toMatchObject({ basicUsed: 3, annualLeft: 6, sickLeft: 3, casualLeft: null });
+
+    // The next sync changes nothing, and an admin's later choice is kept.
+    await sync.syncRange(branchId, month, monthEnd(month));
+    await attendance.mark(user, { staffId: s.id, date: at(4), status: 'ABSENT' } as never);
+    await sync.syncRange(branchId, month, monthEnd(month));
+    expect(await show()).toMatchObject({ 3: 'PAID_LEAVE/LEAVE', 4: 'ABSENT/null', 7: 'SICK_LEAVE/LEAVE', 9: 'PAID_LEAVE/BASIC' });
+    // Approving leave on a day the admin had refused puts it back.
+    await approve('ANNUAL', 12, 12);
+    expect((await show())[12]).toBe('PAID_LEAVE/LEAVE');
+
+    // After the salary is approved the days stay, and the admin is told.
+    await prisma.payroll.create({ data: { branchId, staffId: s.id, periodStart: day(at(1)), periodEnd: monthEnd(month), baseSalary: 1, netPayable: 1, status: 'APPROVED' } });
+    const late = await approve('SICK', 4, 4);
+    expect(late.balanceWarning).toMatch(/already approved/);
+    expect((await show())[4]).toBe('ABSENT/null');
+  });
+
+  it('marks approved leave for staff with no leave rule, and touches nothing else', async () => {
+    const s = await makeStaff('tania', null);
+    for (const n of [2, 3]) await attendance.mark(user, { staffId: s.id, date: at(n), status: 'ABSENT' } as never);
+    await leave.approve((await leave.create(branchId, { staffId: s.id, type: 'SICK', startDate: at(3), endDate: at(4) })).id, branchId, staffId);
+    const got = await statuses(s.id);
+    expect([2, 3, 4].map((n) => got.get(at(n))?.status)).toEqual(['ABSENT', 'SICK_LEAVE', 'SICK_LEAVE']);
+    expect((await basic.overview(branchId)).find((x) => x.staffId === s.id)).toMatchObject({ basicPerMonth: null, sickLeft: -2, annualLeft: null });
   });
 
   it('refuses a rule without a start month, and an empty one', async () => {

@@ -17,7 +17,7 @@ export class LeaveBalanceController {
     private readonly basicLeave: BasicLeaveService,
   ) {}
 
-  /** Automatic paid leave per staff: used in a month (YYYY-MM), and saved days today. */
+  /** Per staff: automatic paid leave used in a month (YYYY-MM), saved days today, and other leave left. */
   @Get('basic')
   @Roles('OWNER', 'MANAGER', 'ADVISOR')
   basic(@CurrentUser() user: JwtPayload, @Query('month') month?: string) {

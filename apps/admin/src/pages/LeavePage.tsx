@@ -29,6 +29,12 @@ const STATUS_COLORS: Record<LeaveStatus, string> = {
   PENDING: 'text-[#FFA726] bg-[#3a2e00]', APPROVED: 'text-[#4CAF50] bg-[#1a3a1a]', REJECTED: 'text-[#D62B2B] bg-[#3a1a1a]',
 };
 
+/** Days left: "—" when their leave rule never gave any of this type. */
+function Left({ days }: { days: number | null }) {
+  if (days == null) return <span className="text-[#444]">—</span>;
+  return <span className={days < 0 ? 'text-[#FFA726]' : 'text-[#4CAF50]'}>{Number.isInteger(days) ? days : days.toFixed(2)}</span>;
+}
+
 export default function LeavePage() {
   const qc = useQueryClient();
   const [showDialog, setShowDialog] = useState(false);
@@ -48,6 +54,7 @@ export default function LeavePage() {
   });
   const basicMap = useMemo(() => new Map(basic.map((b) => [b.staffId, b])), [basic]);
   const picked = basicMap.get(form.staffId);
+  const showCasual = basic.some((b) => b.casualLeft != null);
 
   // Quick lookup: `${staffId}::${leaveType}` -> balance
   const balanceMap = useMemo(() => {
@@ -88,7 +95,7 @@ export default function LeavePage() {
         <div className="bg-[#161616] border border-[#2A2A2A] overflow-x-auto">
           <table className="w-full">
             <thead><tr className="border-b border-[#2A2A2A]">
-              {['Staff', 'PL used this month', 'Saved leave ready', 'Still saving', 'Next unlock'].map((h) => (
+              {['Staff', 'PL used this month', 'Saved leave ready', 'Still saving', 'Next unlock', 'Yearly leave left', 'Sick leave left', ...(showCasual ? ['Casual leave left'] : [])].map((h) => (
                 <th key={h} className="text-left px-4 py-3 text-[#666] font-body text-xs tracking-widest uppercase">{h}</th>
               ))}
             </tr></thead>
@@ -96,10 +103,13 @@ export default function LeavePage() {
               {basic.map((b) => (
                 <tr key={b.staffId} className="border-b border-[#2A2A2A] last:border-0">
                   <td className="px-4 py-2 text-white font-body text-sm">{b.name}</td>
-                  <td className={`px-4 py-2 font-body text-sm ${b.basicUsed > b.basicPerMonth ? 'text-[#FFA726]' : 'text-[#CE93D8]'}`}>{b.basicUsed} / {b.basicPerMonth}</td>
-                  <td className="px-4 py-2 text-[#4CAF50] font-body text-sm">{b.savedAvailable}</td>
-                  <td className="px-4 py-2 text-[#999] font-body text-sm">{b.savedWaiting}</td>
+                  <td className={`px-4 py-2 font-body text-sm ${b.basicPerMonth != null && b.basicUsed > b.basicPerMonth ? 'text-[#FFA726]' : 'text-[#CE93D8]'}`}>{b.basicPerMonth != null ? `${b.basicUsed} / ${b.basicPerMonth}` : '—'}</td>
+                  <td className="px-4 py-2 font-body text-sm"><Left days={b.basicPerMonth != null ? b.savedAvailable : null} /></td>
+                  <td className="px-4 py-2 text-[#999] font-body text-sm">{b.basicPerMonth != null ? b.savedWaiting : '—'}</td>
                   <td className="px-4 py-2 text-[#999] font-body text-xs">{b.nextUnlockOn ? new Date(b.nextUnlockOn).toLocaleDateString() : '—'}</td>
+                  <td className="px-4 py-2 font-body text-sm"><Left days={b.annualLeft} /></td>
+                  <td className="px-4 py-2 font-body text-sm"><Left days={b.sickLeft} /></td>
+                  {showCasual && <td className="px-4 py-2 font-body text-sm"><Left days={b.casualLeft} /></td>}
                 </tr>
               ))}
             </tbody>
@@ -178,7 +188,7 @@ export default function LeavePage() {
               <div className="flex flex-col gap-1"><label className="text-[#666] text-xs font-body tracking-widest uppercase">Type</label><select value={form.type} onChange={(e) => setForm((f) => ({ ...f, type: e.target.value as LeaveType }))} className="bg-[#0D0D0D] border border-[#2A2A2A] text-white px-3 py-2 text-sm font-body focus:outline-none focus:border-[#D62B2B]">{LEAVE_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}</select></div>
               {form.type === 'SAVED' && form.staffId && (
                 <p className="text-xs font-body text-[#999]">
-                  {picked
+                  {picked?.basicPerMonth != null
                     ? `${picked.savedAvailable} saved day(s) ready now, ${picked.savedWaiting} more being saved.${picked.nextUnlockOn ? ` Next unlock: ${new Date(picked.nextUnlockOn).toLocaleDateString()}.` : ''} Only choose the days off work.`
                     : 'This staff member has no leave rule with automatic paid leave.'}
                 </p>

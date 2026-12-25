@@ -23,8 +23,8 @@ export interface Attendance {
   syncedClockOut: Date | null;
   /** Tipsoi log uid that produced syncedClockIn. */
   syncedFromUid: string | null;
-  /** Paid leave given by the leave rule, not by hand. */
-  autoLeave: 'BASIC' | 'SAVED' | null;
+  /** Leave marked by the system: the monthly paid days, saved leave, or another approved leave. */
+  autoLeave: 'BASIC' | 'SAVED' | 'LEAVE' | null;
   createdAt: Date;
   updatedAt: Date;
   staff?: {
@@ -143,16 +143,21 @@ export interface LeaveApplication {
   reviewedBy?: { id: string; name: string } | null;
 }
 
-/** Automatic paid leave of one staff member. */
+/** What one staff member has left of every kind of leave. */
 export interface BasicLeaveOverview {
   staffId: string;
   name: string;
-  basicPerMonth: number;
-  /** Paid leave days taken in the asked month, without saved leave. */
+  /** Null when their rule has no automatic paid leave. */
+  basicPerMonth: number | null;
+  /** Monthly paid days taken in the asked month. */
   basicUsed: number;
   savedAvailable: number;
   savedWaiting: number;
   nextUnlockOn: string | null;
+  /** Days left; null when their rule never gave any. */
+  annualLeft: number | null;
+  sickLeft: number | null;
+  casualLeft: number | null;
 }
 
 export interface CreateLeaveDto {

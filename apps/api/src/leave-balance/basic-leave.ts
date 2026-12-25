@@ -64,20 +64,29 @@ export function savedDays(plan: BasicPlan, hireDate: Date, asOf: Date): SavedDay
   };
 }
 
+export type AutoLeaveKind = 'BASIC' | 'SAVED' | 'LEAVE';
+
 export interface LeaveRow {
   id: string;
   date: Date;
   status: string;
-  autoLeave: 'BASIC' | 'SAVED' | null;
+  autoLeave: AutoLeaveKind | null;
   manualOverride: boolean;
 }
 
-export interface LeaveChange { id: string; status: 'ABSENT' | 'PAID_LEAVE'; autoLeave: 'BASIC' | 'SAVED' | null }
+/** What an approved leave application makes of its days. */
+export interface Covered { status: 'PAID_LEAVE' | 'SICK_LEAVE'; kind: 'SAVED' | 'LEAVE' }
+
+export interface LeaveChange { id: string; status: string; autoLeave: AutoLeaveKind | null }
+
+/** A paid day that uses up one of the month's automatic days. */
+export const usesMonthlyDay = (r: { status: string; autoLeave: string | null }) => r.status === 'PAID_LEAVE' && (r.autoLeave === null || r.autoLeave === 'BASIC');
 
 /**
  * What to change in one staff member's month.
  *
- * - A day of approved saved leave is paid and does not use the monthly days.
+ * - A day of approved leave (saved, annual, casual, sick) is paid and does
+ *   not use the monthly days, also when an admin had marked it by hand.
  * - A day of approved unpaid leave stays absent.
  * - Otherwise absences are paid, earliest first, until the monthly number is
  *   reached. Paid leave an admin set by hand counts towards that number.
@@ -85,26 +94,33 @@ export interface LeaveChange { id: string; status: 'ABSENT' | 'PAID_LEAVE'; auto
  *   an extra one by hand; it only goes back when the rule itself is lowered.
  * - `isFixed` rows (salary already approved, or an absence an admin set by
  *   hand) are counted but never changed.
+ *
+ * `perMonth` is null when automatic monthly leave is off: only approved
+ * leave is marked then.
  */
-export function planMonth(rows: LeaveRow[], perMonth: number, savedDates: Set<string>, unpaidDates: Set<string>, isFixed: (r: LeaveRow) => boolean): LeaveChange[] {
+export function planMonth(rows: LeaveRow[], perMonth: number | null, covered: Map<string, Covered>, unpaidDates: Set<string>, isFixed: (r: LeaveRow) => boolean): LeaveChange[] {
   const changes: LeaveChange[] = [];
-  const set = (r: LeaveRow, status: LeaveChange['status'], autoLeave: LeaveChange['autoLeave']) => {
+  const set = (r: LeaveRow, status: string, autoLeave: AutoLeaveKind | null) => {
     if (r.status !== status || r.autoLeave !== autoLeave) changes.push({ id: r.id, status, autoLeave });
   };
-  const sorted = [...rows].sort((a, b) => a.date.getTime() - b.date.getTime());
-  const open = sorted.filter((r) => !isFixed(r) && (r.autoLeave !== null || r.status === 'ABSENT'));
-  const openIds = new Set(open.map((r) => r.id));
-  const byHand = sorted.filter((r) => !openIds.has(r.id) && r.status === 'PAID_LEAVE' && r.autoLeave !== 'SAVED' && !savedDates.has(isoDay(r.date))).length;
-
   const basic: LeaveRow[] = [];
-  for (const r of open) {
+  let byHand = 0;
+  for (const r of [...rows].sort((a, b) => a.date.getTime() - b.date.getTime())) {
     const day = isoDay(r.date);
-    if (savedDates.has(day)) set(r, 'PAID_LEAVE', 'SAVED');
-    else if (unpaidDates.has(day)) set(r, 'ABSENT', null);
-    else basic.push(r);
+    const leave = covered.get(day);
+    if (isFixed(r)) {
+      if (usesMonthlyDay(r) && !leave) byHand += 1;
+    } else if (leave) {
+      if (r.status === 'ABSENT' || r.autoLeave === 'BASIC' || (r.autoLeave !== null && !r.manualOverride)) set(r, leave.status, leave.kind);
+      else if (r.status === 'PAID_LEAVE' || r.status === 'SICK_LEAVE') set(r, r.status, leave.kind);
+    } else if (r.status === 'ABSENT' || r.autoLeave !== null) {
+      if (unpaidDates.has(day)) set(r, 'ABSENT', null);
+      else basic.push(r);
+    } else if (usesMonthlyDay(r)) byHand += 1;
   }
-  const already = basic.filter((r) => r.autoLeave === 'BASIC');
-  const keep = already.slice(0, perMonth);
+  if (perMonth === null) return changes;
+
+  const keep = basic.filter((r) => r.autoLeave === 'BASIC').slice(0, perMonth);
   const paid = new Set(keep.map((r) => r.id));
   let free = perMonth - byHand - keep.length;
   for (const r of basic) {

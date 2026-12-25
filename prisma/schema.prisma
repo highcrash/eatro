@@ -2221,6 +2221,7 @@ enum PayrollStatus {
 enum AutoLeave {
   BASIC // one of the month's automatic paid days
   SAVED // approved leave from the saved-up days
+  LEAVE // approved annual, casual, sick or other leave
 }
 
 model Attendance {
