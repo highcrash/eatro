@@ -138,7 +138,7 @@ export default function PayrollStaffDetailPage() {
                       {isProRated && <span className="text-[#FFA726] ml-1">(pro-rated)</span>}
                     </td>
                     <td className="px-4 py-3 text-[#D62B2B] font-body text-sm">{p.deductions > 0 ? `-${formatCurrency(p.deductions)}` : '—'}</td>
-                    <td className="px-4 py-3 text-[#4CAF50] font-body text-sm">{p.bonuses > 0 ? `+${formatCurrency(p.bonuses)}` : '—'}</td>
+                    <td className="px-4 py-3 text-[#4CAF50] font-body text-sm">{p.bonuses > 0 ? `+${formatCurrency(p.bonuses)}` : '—'}{p.unusedLeaveDays > 0 && <span className="block text-[#666] text-[10px]">incl. {p.unusedLeaveDays}d unused leave</span>}</td>
                     <td className="px-4 py-3 text-white font-body font-medium text-sm">
                       {formatCurrency(p.netPayable)}
                       {isProRated && <span className="block text-[#666] text-[10px] font-normal">of {formatCurrency(p.baseSalary)}</span>}

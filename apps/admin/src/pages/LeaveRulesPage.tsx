@@ -303,7 +303,7 @@ function RuleDialog({ initial, onClose }: { initial: Rule | null; onClose: () =>
                   </Field>
                 </div>
                 <p className="text-[10px] text-[#666]">
-                  The first {plan.basicPerMonth} absences of each month become PL; the rest stay absent.
+                  The first {plan.basicPerMonth} absences of each month become PL; the rest stay absent. Paid days not taken are added to that month's salary as overtime and do not carry forward.
                   {plan.savedPerMonth > 0 && ` Every ${plan.savedUnlockMonths} full months, ${plan.savedUnlockMonths * plan.savedPerMonth} saved days unlock. Staff take them with a "Saved Leave" application on the Leave page.`}
                   {' '}Attendance from {plan.basicFrom} on is updated when you save. Months with an approved salary do not change.
                 </p>

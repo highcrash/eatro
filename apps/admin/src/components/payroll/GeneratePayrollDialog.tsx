@@ -36,10 +36,12 @@ interface Props {
 }
 
 const todayPeriod = () => {
+  // Built from the local date: toISOString() would give the day before in Bangladesh.
   const now = new Date();
+  const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   return {
-    periodStart: new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split('T')[0],
-    periodEnd: new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().split('T')[0],
+    periodStart: `${month}-01`,
+    periodEnd: `${month}-${String(new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate()).padStart(2, '0')}`,
   };
 };
 
@@ -192,6 +194,11 @@ export function GeneratePayrollDialog({ open, onClose, lockedStaffId, invalidate
                   {!prefillLoading && prefill?.source === 'legacy' && prefill.baseSalary === 0 && (
                     <span className="text-[#FFA726]">No salary structure or legacy monthlySalary set for this staff. Type a value manually.</span>
                   )}
+                </p>
+              )}
+              {key === 'bonuses' && (
+                <p className="text-[10px] font-body mt-0.5 text-[#666]">
+                  Unused monthly paid leave is added by itself as overtime. Choose a whole month, on or after its last day.
                 </p>
               )}
               {key === 'deductions' && prefill?.structure && prefill.structure.deductions > 0 && (

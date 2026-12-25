@@ -2273,6 +2273,10 @@ model Payroll {
   netPayable   Decimal       @db.Decimal(14, 2)
   daysPresent  Int           @default(0)
   daysAbsent   Int           @default(0)
+  /// Monthly paid days not taken, paid as overtime at the daily rate.
+  /// The amount is already inside `bonuses`.
+  unusedLeaveDays Int        @default(0)
+  unusedLeavePay  Decimal    @default(0) @db.Decimal(14, 2)
   status       PayrollStatus @default(DRAFT)
   notes        String?
   approvedById String?

@@ -77,7 +77,7 @@ export default function AttendancePage() {
   const sheetFrom = `${sheetYear}-${String(sheetMonth).padStart(2, '0')}-01`;
   // Last day of the picked month — `new Date(y, m, 0)` with 1-based m
   // returns the previous month's last day, which is what we want.
-  const sheetTo = new Date(sheetYear, sheetMonth, 0).toISOString().slice(0, 10);
+  const sheetTo = `${sheetYear}-${String(sheetMonth).padStart(2, '0')}-${String(new Date(sheetYear, sheetMonth, 0).getDate()).padStart(2, '0')}`;
   const { data: sheetRows = [] } = useQuery<Attendance[]>({
     queryKey: ['attendance-sheet', sheetStaffId, sheetFrom, sheetTo],
     queryFn: () => api.get(`/attendance?staffId=${sheetStaffId}&from=${sheetFrom}&to=${sheetTo}`),

@@ -158,6 +158,39 @@ describe('basic leave with the device, leave applications and salary', () => {
     expect((await paidIn()).length).toBe(2); // 1 monthly + 1 saved
   });
 
+  it('pays unused monthly days as overtime at the daily rate, for whole finished months only', async () => {
+    const s = await makeStaff('sumi', null);
+    const rule = (await rules.findAll(branchId))[0];
+    await rules.update(branchId, rule.id, user, { name: rule.name, entries: [], basicPerMonth: 3, savedPerMonth: 1, basicFrom: rule.basicFrom });
+    await prisma.staff.update({ where: { id: s.id }, data: { leaveRuleId: rule.id } });
+    const days = monthEnd(month).getUTCDate();
+    const period = { staffId: s.id, periodStart: at(1), periodEnd: at(days), baseSalary: days * 100_000 }; // 1,000 taka a day
+    const pay = (over: object = {}) => payroll.generate(branchId, { ...period, ...over } as never);
+
+    const none = await pay();
+    expect([none.unusedLeaveDays, none.notes]).toEqual([0, expect.stringContaining('no attendance')]);
+
+    // One absence: 1 PL used, 2 unused days paid on top of the full salary and a bonus.
+    await attendance.mark(user, { staffId: s.id, date: at(7), status: 'ABSENT' } as never);
+    const p = await pay({ bonuses: 50_000, notes: 'Eid' });
+    expect([p.unusedLeaveDays, Number(p.unusedLeavePay), Number(p.bonuses), Number(p.deductions)]).toEqual([2, 200_000, 250_000, 0]);
+    expect(Number(p.netPayable)).toBe(days * 100_000 + 250_000);
+    expect(p.notes).toBe('Eid | Unused leave: 2d paid as overtime');
+
+    // Part of a month, a month that is not over, or one they joined in: nothing, and the note says why.
+    expect(await pay({ periodEnd: at(days - 1) })).toMatchObject({ unusedLeaveDays: 0, notes: expect.stringContaining('not the whole month') });
+    const next = addMonths(today, 1);
+    expect(await pay({ periodStart: isoDay(next), periodEnd: isoDay(monthEnd(next)) })).toMatchObject({ unusedLeaveDays: 0, notes: expect.stringContaining('not over') });
+    await prisma.staff.update({ where: { id: s.id }, data: { hireDate: day(at(5)) } });
+    expect(await pay()).toMatchObject({ unusedLeaveDays: 0, notes: expect.stringContaining('joined during the month') });
+    await prisma.staff.update({ where: { id: s.id }, data: { hireDate: day('2020-01-01') } });
+
+    // All 3 used, or more: nothing extra, the 4th absence is cut as before.
+    for (const n of [8, 9, 10]) await attendance.mark(user, { staffId: s.id, date: at(n), status: 'ABSENT' } as never);
+    const full = await pay();
+    expect([full.unusedLeaveDays, full.daysAbsent, Number(full.deductions), Number(full.bonuses)]).toEqual([0, 1, 100_000, 0]);
+  });
+
   it('works for staff without a device, whose absences are set by hand', async () => {
     const s = await makeStaff('karim', null);
     const rule = (await rules.findAll(branchId))[0];

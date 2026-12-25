@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 
 import { PrismaService } from '../prisma/prisma.service';
-import { daysBetween, isoDay, LeaveRow, monthEnd, monthStart, planMonth, planOf, savedDays } from './basic-leave';
+import { addMonths, daysBetween, firstMonth, isoDay, LeaveRow, monthEnd, monthStart, planMonth, planOf, savedDays } from './basic-leave';
 
 const WORKED = ['PRESENT', 'LATE', 'HALF_DAY'];
 
@@ -111,6 +111,36 @@ export class BasicLeaveService {
     if (asked > free) {
       throw new BadRequestException(`${staff.name} can use ${Math.max(0, free)} saved day(s) on ${isoDay(start)}, but ${asked} were asked for. The next saved days unlock on ${isoDay(has.nextUnlockOn)}.`);
     }
+  }
+
+  /**
+   * Monthly paid days not taken in a salary period, paid as overtime. They
+   * do not carry forward. Only whole months count: nothing for a month that
+   * is not over, that the period cuts, or that the person joined in. An
+   * absence that stayed unpaid was a day off too, so it uses up a day.
+   */
+  async unusedDays(staffId: string, from: Date, to: Date): Promise<{ days: number; note: string | null }> {
+    const staff = await this.prisma.staff.findUnique({ where: { id: staffId }, select: { hireDate: true, leaveRule: true, branch: { select: { timezone: true } } } });
+    const plan = planOf(staff?.leaveRule);
+    if (!staff || !plan || plan.basicPerMonth <= 0) return { days: 0, note: null };
+    const today = branchToday(staff.branch.timezone || 'Asia/Dhaka');
+    const starts = firstMonth(plan, staff.hireDate);
+    let days = 0;
+    const skipped: string[] = [];
+    for (let m = monthStart(from); m <= to; m = addMonths(m, 1)) {
+      if (m < plan.basicFrom) continue;
+      const end = monthEnd(m);
+      const skip = (why: string) => skipped.push(`${isoDay(m).slice(0, 7)} ${why}`);
+      if (m < starts) { skip('joined during the month'); continue; }
+      if (from > m || to < end) { skip('the period is not the whole month'); continue; }
+      if (today < end) { skip('the month is not over'); continue; }
+      const rows = await this.prisma.attendance.findMany({ where: { staffId, date: { gte: m, lte: end } }, select: { status: true, autoLeave: true } });
+      if (rows.length === 0) { skip('no attendance'); continue; }
+      const off = rows.filter((r) => r.status === 'ABSENT' || (r.status === 'PAID_LEAVE' && r.autoLeave !== 'SAVED')).length;
+      days += Math.max(0, plan.basicPerMonth - off);
+    }
+    const note = [days > 0 ? `Unused leave: ${days}d paid as overtime` : null, skipped.length > 0 ? `No unused-leave overtime for ${skipped.join(', ')}` : null].filter(Boolean).join('. ');
+    return { days, note: note || null };
   }
 
   /** Per staff: paid days used in a month, and saved days today. */

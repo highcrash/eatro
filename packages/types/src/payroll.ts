@@ -56,6 +56,9 @@ export interface Payroll {
   netPayable: number;
   daysPresent: number;
   daysAbsent: number;
+  /** Monthly paid days not taken, paid as overtime. The amount is part of `bonuses`. */
+  unusedLeaveDays: number;
+  unusedLeavePay: number;
   status: PayrollStatus;
   notes: string | null;
   approvedById: string | null;

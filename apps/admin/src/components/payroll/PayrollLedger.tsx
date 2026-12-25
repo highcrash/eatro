@@ -17,7 +17,10 @@ export function PayrollLedger({ payroll, onClose }: { payroll: Payroll; onClose:
     Math.round((new Date(payroll.periodEnd).getTime() - new Date(payroll.periodStart).getTime()) / (1000 * 60 * 60 * 24)) + 1;
   const baseSalary = Number(payroll.baseSalary);
   const deductions = Number(payroll.deductions);
-  const bonuses = Number(payroll.bonuses);
+  const unusedDays = Number(payroll.unusedLeaveDays ?? 0);
+  const unusedPay = Number(payroll.unusedLeavePay ?? 0);
+  // Overtime for unused leave is stored inside bonuses; shown on its own line.
+  const bonuses = Number(payroll.bonuses) - unusedPay;
   const netPayable = Number(payroll.netPayable);
   const paidAmount = Number(payroll.paidAmount);
   const remaining = netPayable - paidAmount;
@@ -78,6 +81,7 @@ export function PayrollLedger({ payroll, onClose }: { payroll: Payroll; onClose:
         <div><div class="label">Attendance</div><div class="value">${payroll.daysPresent} present / ${payroll.daysAbsent} absent / ${totalDays} days</div></div>
         <div><div class="label">Deductions</div><div class="value red">${deductions > 0 ? '-' + formatCurrency(deductions) : '—'}</div></div>
         <div><div class="label">Bonuses</div><div class="value green">${bonuses > 0 ? '+' + formatCurrency(bonuses) : '—'}</div></div>
+        ${unusedPay > 0 ? `<div><div class="label">Overtime — unused leave (${unusedDays} days)</div><div class="value green">+${formatCurrency(unusedPay)}</div></div>` : ''}
         <div><div class="label">Net Payable</div><div class="value" style="font-size:18px">${formatCurrency(netPayable)}</div></div>
         <div><div class="label">Paid</div><div class="value green">${formatCurrency(paidAmount)}</div></div>
       </div>
@@ -160,6 +164,12 @@ export function PayrollLedger({ payroll, onClose }: { payroll: Payroll; onClose:
               <div className="flex justify-between text-sm font-body">
                 <span className="text-[#666]">Bonuses</span>
                 <span className="text-[#4CAF50]">+{formatCurrency(bonuses)}</span>
+              </div>
+            )}
+            {unusedPay > 0 && (
+              <div className="flex justify-between text-sm font-body">
+                <span className="text-[#666]">Overtime — unused leave ({unusedDays}d)</span>
+                <span className="text-[#4CAF50]">+{formatCurrency(unusedPay)}</span>
               </div>
             )}
             <div className="flex justify-between text-sm font-body font-medium border-t border-[#2A2A2A] pt-2">

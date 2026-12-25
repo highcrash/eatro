@@ -46,10 +46,15 @@ export interface SavedDays {
   nextUnlockOn: Date;
 }
 
+/** The first full month a person is on the plan. */
+export function firstMonth(plan: BasicPlan, hireDate: Date): Date {
+  const hired = hireDate.getUTCDate() === 1 ? monthStart(hireDate) : addMonths(hireDate, 1);
+  return hired > plan.basicFrom ? hired : plan.basicFrom;
+}
+
 /** Saved days on a date. Only full months count: a month's day is saved when the month ends. */
 export function savedDays(plan: BasicPlan, hireDate: Date, asOf: Date): SavedDays {
-  const hired = hireDate.getUTCDate() === 1 ? monthStart(hireDate) : addMonths(hireDate, 1);
-  const start = hired > plan.basicFrom ? hired : plan.basicFrom;
+  const start = firstMonth(plan, hireDate);
   const months = Math.max(0, (asOf.getUTCFullYear() - start.getUTCFullYear()) * 12 + asOf.getUTCMonth() - start.getUTCMonth());
   const rounds = Math.floor(months / plan.savedUnlockMonths);
   return {

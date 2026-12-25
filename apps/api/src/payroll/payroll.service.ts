@@ -293,7 +293,10 @@ export class PayrollService {
     const attendanceDeduction = Math.round(perDaySalary * totalPenaltyDays);
 
     const adhocDeductions = dto.deductions ?? 0;
-    const bonuses = dto.bonuses ?? 0;
+    // Monthly paid days they did not take, at the same daily rate an absence costs.
+    const unused = await this.basicLeave.unusedDays(dto.staffId, from, to);
+    const unusedLeavePay = Math.round(perDaySalary * unused.days);
+    const bonuses = (dto.bonuses ?? 0) + unusedLeavePay;
     // Total deductions stored on the row = structure-level + attendance
     // + admin-typed ad-hoc. The structure-level slice is captured in
     // the snapshot so the admin UI can render the breakdown later.
@@ -315,9 +318,11 @@ export class PayrollService {
         bonuses,
         netPayable,
         structureSnapshot: structureSnapshot as any,
-        notes: dto.notes
+        unusedLeaveDays: unused.days,
+        unusedLeavePay,
+        notes: [dto.notes
           ? dto.notes
-          : `${daysPresent}P ${daysLate}L ${daysHalfDay}H ${daysAbsent}A ${daysPaidLeave}Leave | Late: ${latePenaltyDays}d, Half: ${halfDayPenalty}d, Absent: ${absentPenalty}d = ${totalPenaltyDays}d deducted${thresholdNote}`,
+          : `${daysPresent}P ${daysLate}L ${daysHalfDay}H ${daysAbsent}A ${daysPaidLeave}Leave | Late: ${latePenaltyDays}d, Half: ${halfDayPenalty}d, Absent: ${absentPenalty}d = ${totalPenaltyDays}d deducted${thresholdNote}`, unused.note].filter(Boolean).join(' | '),
         daysPresent: daysPresent + daysLate + daysPaidLeave,
         daysAbsent,
       },
