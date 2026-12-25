@@ -10,6 +10,10 @@ import type { JwtPayload } from '@restora/types';
 interface UpsertBody {
   name: string;
   notes?: string;
+  basicPerMonth?: number;
+  savedPerMonth?: number;
+  savedUnlockMonths?: number;
+  basicFrom?: string | null;
   entries: Array<{
     leaveType: LeaveType;
     accrualPerMonth?: number;

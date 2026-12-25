@@ -2,6 +2,8 @@ import { Injectable, BadRequestException, NotFoundException } from '@nestjs/comm
 import type { LeaveType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { ActivityLogService } from '../activity-log/activity-log.service';
+import { monthStart } from '../leave-balance/basic-leave';
+import { BasicLeaveService } from '../leave-balance/basic-leave.service';
 import type { JwtPayload } from '@restora/types';
 
 interface EntryInput {
@@ -14,6 +16,12 @@ interface EntryInput {
 interface UpsertInput {
   name: string;
   notes?: string | null;
+  /** Automatic paid leave; left out = unchanged. */
+  basicPerMonth?: number;
+  savedPerMonth?: number;
+  savedUnlockMonths?: number;
+  /** "YYYY-MM" */
+  basicFrom?: string | null;
   entries: EntryInput[];
 }
 
@@ -22,6 +30,7 @@ export class LeaveRuleService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly activityLog: ActivityLogService,
+    private readonly basicLeave: BasicLeaveService,
   ) {}
 
   async findAll(branchId: string) {
@@ -37,6 +46,10 @@ export class LeaveRuleService {
       id: r.id,
       name: r.name,
       notes: r.notes,
+      basicPerMonth: r.basicPerMonth,
+      savedPerMonth: r.savedPerMonth,
+      savedUnlockMonths: r.savedUnlockMonths,
+      basicFrom: r.basicFrom ? r.basicFrom.toISOString().slice(0, 7) : null,
       entries: r.entries.map((e) => ({
         id: e.id,
         leaveType: e.leaveType,
@@ -63,6 +76,10 @@ export class LeaveRuleService {
       id: row.id,
       name: row.name,
       notes: row.notes,
+      basicPerMonth: row.basicPerMonth,
+      savedPerMonth: row.savedPerMonth,
+      savedUnlockMonths: row.savedUnlockMonths,
+      basicFrom: row.basicFrom ? row.basicFrom.toISOString().slice(0, 7) : null,
       entries: row.entries.map((e) => ({
         id: e.id,
         leaveType: e.leaveType,
@@ -81,6 +98,7 @@ export class LeaveRuleService {
         branchId,
         name: dto.name,
         notes: dto.notes ?? null,
+        ...this.planData(dto),
         entries: {
           create: dto.entries.map((e) => ({
             leaveType: e.leaveType,
@@ -121,6 +139,7 @@ export class LeaveRuleService {
         data: {
           name: dto.name,
           notes: dto.notes ?? null,
+          ...this.planData(dto),
           entries: {
             create: dto.entries.map((e) => ({
               leaveType: e.leaveType,
@@ -144,6 +163,8 @@ export class LeaveRuleService {
       before,
       after: this.snapshot(updated),
     });
+    const staff = await this.prisma.staff.findMany({ where: { branchId, leaveRuleId: id }, select: { id: true } });
+    await this.basicLeave.apply({ branchId, staffIds: staff.map((s) => s.id) });
     return updated;
   }
 
@@ -219,6 +240,7 @@ export class LeaveRuleService {
       summary: `Assigned to ${ids.length} staff`,
       after: { assignedStaffIds: ids },
     });
+    if (ids.length > 0) await this.basicLeave.apply({ branchId, staffIds: ids });
     return { ok: true, assigned: ids.length };
   }
 
@@ -226,7 +248,16 @@ export class LeaveRuleService {
     if (!dto.name || dto.name.trim().length === 0) {
       throw new BadRequestException('Name is required');
     }
-    if (!Array.isArray(dto.entries) || dto.entries.length === 0) {
+    const whole = (v: number | undefined, min: number, max: number, label: string) => {
+      if (v !== undefined && (!Number.isInteger(v) || v < min || v > max)) throw new BadRequestException(`${label} must be a whole number from ${min} to ${max}`);
+    };
+    whole(dto.basicPerMonth, 0, 31, 'Paid days per month');
+    whole(dto.savedPerMonth, 0, 31, 'Saved days per month');
+    whole(dto.savedUnlockMonths, 1, 24, 'Months before saved days unlock');
+    if (dto.basicFrom && !/^\d{4}-(0[1-9]|1[0-2])$/.test(dto.basicFrom)) throw new BadRequestException('Counts from must be a month (YYYY-MM)');
+    const automatic = (dto.basicPerMonth ?? 0) > 0 || (dto.savedPerMonth ?? 0) > 0;
+    if (automatic && !dto.basicFrom) throw new BadRequestException('Choose the month the automatic paid leave counts from');
+    if (!Array.isArray(dto.entries) || (dto.entries.length === 0 && !automatic)) {
       throw new BadRequestException('At least one leave-type entry is required');
     }
     const seen = new Set<string>();
@@ -234,6 +265,7 @@ export class LeaveRuleService {
       if (!e.leaveType) {
         throw new BadRequestException('Entry leaveType is required');
       }
+      if (e.leaveType === 'SAVED') throw new BadRequestException('Saved leave is set under automatic paid leave, not as an entry');
       if (seen.has(e.leaveType)) {
         throw new BadRequestException(`Duplicate entry for leave type ${e.leaveType}`);
       }
@@ -255,10 +287,23 @@ export class LeaveRuleService {
     }
   }
 
+  private planData(dto: UpsertInput) {
+    return {
+      ...(dto.basicPerMonth !== undefined ? { basicPerMonth: dto.basicPerMonth } : {}),
+      ...(dto.savedPerMonth !== undefined ? { savedPerMonth: dto.savedPerMonth } : {}),
+      ...(dto.savedUnlockMonths !== undefined ? { savedUnlockMonths: dto.savedUnlockMonths } : {}),
+      ...(dto.basicFrom !== undefined ? { basicFrom: dto.basicFrom ? monthStart(new Date(`${dto.basicFrom}-01T00:00:00.000Z`)) : null } : {}),
+    };
+  }
+
   private snapshot(row: {
     id: string;
     name: string;
     notes: string | null;
+    basicPerMonth: number;
+    savedPerMonth: number;
+    savedUnlockMonths: number;
+    basicFrom: Date | null;
     entries: Array<{
       leaveType: string;
       accrualPerMonth: { toNumber(): number };
@@ -270,6 +315,10 @@ export class LeaveRuleService {
       id: row.id,
       name: row.name,
       notes: row.notes,
+      basicPerMonth: row.basicPerMonth,
+      savedPerMonth: row.savedPerMonth,
+      savedUnlockMonths: row.savedUnlockMonths,
+      basicFrom: row.basicFrom ? row.basicFrom.toISOString().slice(0, 7) : null,
       entries: row.entries.map((e) => ({
         leaveType: e.leaveType,
         accrualPerMonth: e.accrualPerMonth.toNumber(),

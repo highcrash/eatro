@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
-import type { Attendance, AttendanceStatus } from '@restora/types';
+import type { Attendance, AttendanceStatus, BasicLeaveOverview } from '@restora/types';
 
 interface StaffMember {
   id: string;
@@ -64,6 +64,12 @@ export default function AttendancePage() {
     queryKey: ['attendance-summary', summaryYear, summaryMonth],
     queryFn: () => api.get(`/attendance/summary?year=${summaryYear}&month=${summaryMonth}`),
     enabled: tab === 'summary',
+  });
+
+  const { data: basicLeave = [] } = useQuery<BasicLeaveOverview[]>({
+    queryKey: ['basic-leave', summaryYear, summaryMonth],
+    queryFn: () => api.get(`/leave-balances/basic?month=${summaryYear}-${String(summaryMonth).padStart(2, '0')}`),
+    enabled: tab === 'summary' && summaryYear >= 2000,
   });
 
   // Sheet data: one staff × one calendar month. Server returns rows
@@ -264,7 +270,12 @@ export default function AttendancePage() {
                         )}
                       </td>
                       <td className="px-4 py-3">
-                        {row?.manualOverride ? (
+                        {row?.autoLeave ? (
+                          <span title={row.autoLeave === 'SAVED' ? 'Approved saved leave' : 'Paid leave given automatically by the leave rule'}
+                            className="font-body text-[10px] tracking-widest uppercase px-2 py-0.5 bg-[#CE93D8]/20 text-[#CE93D8]">
+                            {row.autoLeave === 'SAVED' ? 'Saved leave' : 'Auto PL'}
+                          </span>
+                        ) : row?.manualOverride ? (
                           <span title="Admin hand-set this row — Tipsoi sync skips it. Click ↻ to restore."
                             className="font-body text-[10px] tracking-widest uppercase px-2 py-0.5 bg-[#D62B2B]/20 text-[#F03535]">
                             Override
@@ -352,13 +363,15 @@ export default function AttendancePage() {
             <table className="w-full">
               <thead>
                 <tr className="border-b border-[#2A2A2A]">
-                  {['Staff', 'Role', 'Present', 'Late', 'Half Day', 'Absent', 'PL', 'SL', 'FL', 'Total'].map((h) => (
+                  {['Staff', 'Role', 'Present', 'Late', 'Half Day', 'Absent', 'PL', 'SL', 'FL', 'Total', 'Monthly PL', 'Saved leave now'].map((h) => (
                     <th key={h} className="text-left px-4 py-3 text-[#666] font-body text-xs tracking-widest uppercase">{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {summary.map((s) => (
+                {summary.map((s) => {
+                  const leave = basicLeave.find((b) => b.staffId === s.staffId);
+                  return (
                   <tr key={s.staffId} className="border-b border-[#2A2A2A] last:border-0 hover:bg-[#1F1F1F]">
                     <td className="px-4 py-3 text-white font-body text-sm">{s.name}</td>
                     <td className="px-4 py-3 text-[#666] font-body text-xs tracking-widest uppercase">{s.role}</td>
@@ -370,10 +383,13 @@ export default function AttendancePage() {
                     <td className="px-4 py-3 text-[#AB47BC] font-body text-xs">{(s as any).sickLeave || 0}</td>
                     <td className="px-4 py-3 text-[#66BB6A] font-body text-xs">{(s as any).festivalLeave || 0}</td>
                     <td className="px-4 py-3 text-white font-body text-sm">{s.present + s.late + s.halfDay + s.absent + ((s as any).paidLeave || 0) + ((s as any).sickLeave || 0) + ((s as any).festivalLeave || 0)}</td>
+                    <td className="px-4 py-3 text-[#CE93D8] font-body text-xs">{leave ? `${leave.basicUsed} / ${leave.basicPerMonth}` : '—'}</td>
+                    <td className="px-4 py-3 text-[#4CAF50] font-body text-xs">{leave ? leave.savedAvailable : '—'}</td>
                   </tr>
-                ))}
+                  );
+                })}
                 {summary.length === 0 && (
-                  <tr><td colSpan={10} className="px-4 py-8 text-center text-[#666] font-body text-sm">No attendance records for this period.</td></tr>
+                  <tr><td colSpan={12} className="px-4 py-8 text-center text-[#666] font-body text-sm">No attendance records for this period.</td></tr>
                 )}
               </tbody>
             </table>
@@ -490,7 +506,7 @@ export default function AttendancePage() {
                         ) : <span className="text-[#444] text-xs">—</span>}
                       </td>
                       <td className="px-4 py-2 text-[#666] font-body text-[10px] tracking-widest uppercase">
-                        {row?.manualOverride ? 'Override' : row?.source === 'TIPSOI' ? 'Tipsoi' : row ? 'Manual' : '—'}
+                        {row?.autoLeave === 'SAVED' ? 'Saved leave' : row?.autoLeave ? 'Auto PL' : row?.manualOverride ? 'Override' : row?.source === 'TIPSOI' ? 'Tipsoi' : row ? 'Manual' : '—'}
                       </td>
                       <td className="px-4 py-2 text-[#999] font-body text-xs">{row?.notes ?? ''}</td>
                     </tr>

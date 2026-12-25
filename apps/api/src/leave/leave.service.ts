@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import type { CreateLeaveDto } from '@restora/types';
 import { PrismaService } from '../prisma/prisma.service';
+import { BasicLeaveService } from '../leave-balance/basic-leave.service';
 import { LeaveBalanceService } from '../leave-balance/leave-balance.service';
 
 @Injectable()
@@ -8,6 +9,7 @@ export class LeaveService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly leaveBalance: LeaveBalanceService,
+    private readonly basicLeave: BasicLeaveService,
   ) {}
 
   findAll(branchId: string, staffId?: string) {
@@ -23,6 +25,7 @@ export class LeaveService {
   }
 
   create(branchId: string, dto: CreateLeaveDto) {
+    if (!(new Date(dto.endDate) >= new Date(dto.startDate))) throw new BadRequestException('The end date is before the start date');
     return this.prisma.leaveApplication.create({
       data: {
         branchId,
@@ -56,7 +59,10 @@ export class LeaveService {
     let balanceAfter: number | null = null;
     let balanceWarning: string | null = null;
 
-    if (leave.type !== 'UNPAID') {
+    if (leave.type === 'SAVED') {
+      // Saved-up days are never overdrawn: they are extra paid days.
+      await this.basicLeave.assertSavedLeave(branchId, leave.staffId, leave.startDate, leave.endDate);
+    } else if (leave.type !== 'UNPAID') {
       balanceAfter = await this.leaveBalance.debitForLeave(
         branchId,
         leave.staffId,
@@ -73,6 +79,9 @@ export class LeaveService {
       data: { status: 'APPROVED', reviewedById: reviewerId, reviewedAt: new Date() },
       include: { staff: { select: { id: true, name: true, role: true } }, reviewedBy: { select: { id: true, name: true } } },
     });
+    if (leave.type === 'SAVED' || leave.type === 'UNPAID') {
+      await this.basicLeave.apply({ branchId, staffIds: [leave.staffId], from: leave.startDate, to: leave.endDate });
+    }
     return { ...updated, balanceAfter, balanceWarning, requestedDays: days };
   }
 

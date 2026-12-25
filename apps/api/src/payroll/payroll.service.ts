@@ -2,12 +2,14 @@ import { Injectable, NotFoundException, BadRequestException } from '@nestjs/comm
 import type { GeneratePayrollDto, ApprovePayrollDto } from '@restora/types';
 import { PrismaService } from '../prisma/prisma.service';
 import { AccountService } from '../account/account.service';
+import { BasicLeaveService } from '../leave-balance/basic-leave.service';
 
 @Injectable()
 export class PayrollService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly accountService: AccountService,
+    private readonly basicLeave: BasicLeaveService,
   ) {}
 
   private readonly payrollInclude = {
@@ -225,6 +227,8 @@ export class PayrollService {
     });
     if (!staff) throw new NotFoundException('Staff not found in this branch');
 
+    // Paid leave first, so the salary never cuts a day the leave rule pays.
+    await this.basicLeave.apply({ branchId, staffIds: [dto.staffId], from, to });
     const attendanceRecords = await this.prisma.attendance.findMany({
       where: { branchId, staffId: dto.staffId, date: { gte: from, lte: to } },
     });

@@ -18,6 +18,11 @@ interface Rule {
   id: string;
   name: string;
   notes: string | null;
+  basicPerMonth: number;
+  savedPerMonth: number;
+  savedUnlockMonths: number;
+  /** "YYYY-MM" */
+  basicFrom: string | null;
   entries: Entry[];
   assignedStaffCount: number;
 }
@@ -56,7 +61,7 @@ export default function LeaveRulesPage() {
         <div>
           <h1 className="font-display text-3xl text-white tracking-widest">LEAVE RULES</h1>
           <p className="text-xs text-[#999] mt-1">
-            Per-leave-type accrual policy assigned to staff. The 1st-of-month cron credits monthly accruals; Jan 1 credits the upfront annual grant.
+            Give staff a rule here. With automatic paid leave on, missed days turn into PL by themselves up to the monthly number. Other leave types are credited on the 1st of the month, and yearly ones on Jan 1.
           </p>
         </div>
         <div className="flex-1" />
@@ -86,7 +91,7 @@ export default function LeaveRulesPage() {
 
       {!isLoading && rules.length === 0 && (
         <div className="border border-[#2A2A2A] p-8 text-center text-[#666] text-sm">
-          No leave rules yet. Click "New Rule" — typical setup is "Paid Leave 4/month, Sick 12/year upfront".
+          No leave rules yet. Click "New Rule" to set the monthly paid leave, then assign your staff to it.
         </div>
       )}
 
@@ -114,6 +119,9 @@ export default function LeaveRulesPage() {
                       {r.notes && <p className="text-[10px] text-[#666] mt-0.5 max-w-md truncate">{r.notes}</p>}
                     </td>
                     <td className="px-4 py-3 text-[10px] text-[#999]">
+                      {r.basicFrom && (r.basicPerMonth > 0 || r.savedPerMonth > 0) && (
+                        <p className="text-[#CE93D8]">Automatic PL {r.basicPerMonth}/month{r.savedPerMonth > 0 ? ` + ${r.savedPerMonth} saved, unlocks every ${r.savedUnlockMonths} months` : ''}</p>
+                      )}
                       {r.entries.map((e) => `${e.leaveType.replace(/_/g, ' ')}`).join(' · ')}
                     </td>
                     <td className="px-4 py-3 text-right text-[#4CAF50]">{monthly.toFixed(2)} d/mo</td>
@@ -168,11 +176,15 @@ function RuleDialog({ initial, onClose }: { initial: Rule | null; onClose: () =>
   const isEdit = !!initial;
   const [name, setName] = useState(initial?.name ?? '');
   const [notes, setNotes] = useState(initial?.notes ?? '');
-  const [entries, setEntries] = useState<Entry[]>(
-    initial?.entries.length
-      ? initial.entries
-      : [{ leaveType: 'CASUAL', accrualPerMonth: 4, annualGrant: 0, balanceCap: null }],
-  );
+  const thisMonth = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
+  const [auto, setAuto] = useState(initial ? !!initial.basicFrom && (initial.basicPerMonth > 0 || initial.savedPerMonth > 0) : true);
+  const [plan, setPlan] = useState({
+    basicPerMonth: initial?.basicFrom ? initial.basicPerMonth : 3,
+    savedPerMonth: initial?.basicFrom ? initial.savedPerMonth : 1,
+    savedUnlockMonths: initial?.savedUnlockMonths ?? 4,
+    basicFrom: initial?.basicFrom ?? thisMonth,
+  });
+  const [entries, setEntries] = useState<Entry[]>(initial?.entries ?? []);
   const [error, setError] = useState<string | null>(null);
 
   const save = useMutation({
@@ -182,6 +194,8 @@ function RuleDialog({ initial, onClose }: { initial: Rule | null; onClose: () =>
         : api.post('/leave-rules', body),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['leave-rules'] });
+      qc.invalidateQueries({ queryKey: ['basic-leave'] });
+      qc.invalidateQueries({ queryKey: ['attendance'] });
       onClose();
     },
     onError: (e: Error) => setError(e.message),
@@ -206,6 +220,10 @@ function RuleDialog({ initial, onClose }: { initial: Rule | null; onClose: () =>
     save.mutate({
       name: name.trim(),
       notes: notes.trim() || undefined,
+      basicPerMonth: auto ? plan.basicPerMonth : 0,
+      savedPerMonth: auto ? plan.savedPerMonth : 0,
+      savedUnlockMonths: plan.savedUnlockMonths,
+      basicFrom: auto ? plan.basicFrom : null,
       entries: entries.map((en) => ({
         leaveType: en.leaveType,
         accrualPerMonth: Number(en.accrualPerMonth) || 0,
@@ -249,8 +267,56 @@ function RuleDialog({ initial, onClose }: { initial: Rule | null; onClose: () =>
           </div>
 
           <div className="border border-[#2A2A2A]">
+            <label className="px-4 py-3 bg-[#161616] flex items-center gap-3 cursor-pointer">
+              <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} className="accent-[#D62B2B]" />
+              <span className="text-sm text-white">Turn absences into paid leave automatically</span>
+            </label>
+            {auto && (
+              <div className="p-4 space-y-3">
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                  {([
+                    ['Paid days per month', 'basicPerMonth', 0, 31],
+                    ['Saved for later per month', 'savedPerMonth', 0, 31],
+                    ['Saved days unlock every (months)', 'savedUnlockMonths', 1, 24],
+                  ] as const).map(([label, key, min, max]) => (
+                    <Field key={key} label={label}>
+                      <input
+                        type="number"
+                        min={min}
+                        max={max}
+                        step={1}
+                        required
+                        value={plan[key]}
+                        onChange={(e) => setPlan((p) => ({ ...p, [key]: Number(e.target.value) }))}
+                        className="w-full bg-[#161616] border border-[#2A2A2A] text-white px-3 py-2 text-sm focus:outline-none focus:border-[#D62B2B]"
+                      />
+                    </Field>
+                  ))}
+                  <Field label="Counts from">
+                    <input
+                      type="month"
+                      required
+                      value={plan.basicFrom}
+                      onChange={(e) => setPlan((p) => ({ ...p, basicFrom: e.target.value }))}
+                      className="w-full bg-[#161616] border border-[#2A2A2A] text-white px-3 py-2 text-sm focus:outline-none focus:border-[#D62B2B]"
+                    />
+                  </Field>
+                </div>
+                <p className="text-[10px] text-[#666]">
+                  The first {plan.basicPerMonth} absences of each month become PL; the rest stay absent.
+                  {plan.savedPerMonth > 0 && ` Every ${plan.savedUnlockMonths} full months, ${plan.savedUnlockMonths * plan.savedPerMonth} saved days unlock. Staff take them with a "Saved Leave" application on the Leave page.`}
+                  {' '}Attendance from {plan.basicFrom} on is updated when you save. Months with an approved salary do not change.
+                </p>
+                {entries.some((e) => e.leaveType === 'CASUAL' && e.accrualPerMonth > 0) && (
+                  <p className="text-xs text-[#FFA726]">The CASUAL line below gives its own monthly days as well. Remove it if it was meant to be this same leave.</p>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="border border-[#2A2A2A]">
             <div className="px-4 py-2 bg-[#161616] flex items-center justify-between">
-              <span className="text-[10px] uppercase tracking-widest text-[#888]">Entries</span>
+              <span className="text-[10px] uppercase tracking-widest text-[#888]">Other leave types</span>
               <button
                 type="button"
                 onClick={addEntry}

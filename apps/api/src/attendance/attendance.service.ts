@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import type { MarkAttendanceDto, JwtPayload } from '@restora/types';
 import { PrismaService } from '../prisma/prisma.service';
 import { TipsoiSyncService } from '../tipsoi/tipsoi.sync.service';
+import { BasicLeaveService } from '../leave-balance/basic-leave.service';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 
 @Injectable()
@@ -10,6 +11,7 @@ export class AttendanceService {
     private readonly prisma: PrismaService,
     private readonly tipsoiSync: TipsoiSyncService,
     private readonly activityLog: ActivityLogService,
+    private readonly basicLeave: BasicLeaveService,
   ) {}
 
   findAll(branchId: string, date?: string, staffId?: string, from?: string, to?: string) {
@@ -70,6 +72,7 @@ export class AttendanceService {
       },
       update: {
         status: dto.status,
+        autoLeave: null,
         clockIn: dto.clockIn ? new Date(dto.clockIn) : null,
         clockOut: dto.clockOut ? new Date(dto.clockOut) : null,
         notes: dto.notes ?? null,
@@ -110,6 +113,10 @@ export class AttendanceService {
         : `Manual mark: ${row.status}`,
     });
 
+    // The month's automatic paid days may move to another absence.
+    if ((await this.basicLeave.apply({ branchId, staffIds: [dto.staffId], from: row.date, to: row.date })) > 0) {
+      return this.prisma.attendance.findUniqueOrThrow({ where: { id: row.id }, include: { staff: { select: { id: true, name: true, role: true } } } });
+    }
     return row;
   }
 

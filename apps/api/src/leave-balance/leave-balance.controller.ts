@@ -1,5 +1,6 @@
 import { Controller, Get, Post, Body, Query, UseGuards } from '@nestjs/common';
 import type { LeaveType } from '@prisma/client';
+import { BasicLeaveService } from './basic-leave.service';
 import { LeaveBalanceService } from './leave-balance.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -11,7 +12,17 @@ import type { JwtPayload } from '@restora/types';
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles('OWNER', 'MANAGER')
 export class LeaveBalanceController {
-  constructor(private readonly service: LeaveBalanceService) {}
+  constructor(
+    private readonly service: LeaveBalanceService,
+    private readonly basicLeave: BasicLeaveService,
+  ) {}
+
+  /** Automatic paid leave per staff: used in a month (YYYY-MM), and saved days today. */
+  @Get('basic')
+  @Roles('OWNER', 'MANAGER', 'ADVISOR')
+  basic(@CurrentUser() user: JwtPayload, @Query('month') month?: string) {
+    return this.basicLeave.overview(user.branchId, month);
+  }
 
   @Get()
   list(@CurrentUser() user: JwtPayload, @Query('staffId') staffId?: string) {

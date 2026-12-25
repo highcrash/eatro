@@ -2217,6 +2217,12 @@ enum PayrollStatus {
   PAID
 }
 
+/// Set when a day became PAID_LEAVE by the leave rule, not by hand.
+enum AutoLeave {
+  BASIC // one of the month's automatic paid days
+  SAVED // approved leave from the saved-up days
+}
+
 model Attendance {
   id             String           @id @default(cuid())
   branchId       String
@@ -2242,6 +2248,7 @@ model Attendance {
   /// Tipsoi log uid that produced syncedClockIn. Guards against
   /// re-importing the same event (idempotency on sync re-runs).
   syncedFromUid  String?
+  autoLeave      AutoLeave?
   createdAt      DateTime         @default(now())
   updatedAt      DateTime         @updatedAt
 
@@ -2331,6 +2338,7 @@ enum LeaveType {
   ANNUAL
   UNPAID
   OTHER
+  SAVED // the saved-up days of LeaveRule.savedPerMonth
 }
 
 model LeaveApplication {
@@ -2920,6 +2928,14 @@ model LeaveRule {
   branchId  String
   name      String
   notes     String?
+  /// Absences a month that become PAID_LEAVE by themselves. 0 = off.
+  basicPerMonth     Int       @default(0)
+  /// Extra days put aside every month, used through SAVED leave applications.
+  savedPerMonth     Int       @default(0)
+  /// Saved days unlock together after this many full months.
+  savedUnlockMonths Int       @default(4)
+  /// First month the two above count from (its 1st day).
+  basicFrom         DateTime? @db.Date
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?

@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { BasicLeaveService } from '../leave-balance/basic-leave.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { TipsoiClient, type TipsoiLog } from './tipsoi.client';
 
@@ -166,6 +167,7 @@ export class TipsoiSyncService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly client: TipsoiClient,
+    private readonly basicLeave: BasicLeaveService,
   ) {}
 
   /**
@@ -323,6 +325,7 @@ export class TipsoiSyncService {
             where: { id: existing.id },
             data: {
               status,
+              autoLeave: null, // they came in after all
               clockIn: earliest.loggedAt,
               clockOut: latest.loggedAt,
               source: 'TIPSOI',
@@ -346,6 +349,13 @@ export class TipsoiSyncService {
       await this.fillAbsentRows(branchId, staffList, fromDate, toDate, buckets, tz);
     } catch (e) {
       errors.push(`absent-fill: ${(e as Error).message}`);
+    }
+
+    // New absences become paid leave by each person's leave rule.
+    try {
+      await this.basicLeave.apply({ branchId, staffIds: staffList.map((s) => s.id), from: branchLocalDate(fromDate, tz), to: branchLocalDate(toDate, tz) });
+    } catch (e) {
+      errors.push(`paid leave: ${(e as Error).message}`);
     }
 
     await this.stampSyncResult(branchId, errors.length === 0 ? 'OK' : `OK (${errors.length} warnings)`);

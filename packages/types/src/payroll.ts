@@ -23,6 +23,8 @@ export interface Attendance {
   syncedClockOut: Date | null;
   /** Tipsoi log uid that produced syncedClockIn. */
   syncedFromUid: string | null;
+  /** Paid leave given by the leave rule, not by hand. */
+  autoLeave: 'BASIC' | 'SAVED' | null;
   createdAt: Date;
   updatedAt: Date;
   staff?: {
@@ -119,7 +121,7 @@ export interface ApprovePayrollDto {
   notes?: string;
 }
 
-export type LeaveType = 'SICK' | 'CASUAL' | 'ANNUAL' | 'UNPAID' | 'OTHER';
+export type LeaveType = 'SICK' | 'CASUAL' | 'ANNUAL' | 'UNPAID' | 'OTHER' | 'SAVED';
 export type LeaveStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
 
 export interface LeaveApplication {
@@ -136,6 +138,18 @@ export interface LeaveApplication {
   createdAt: Date;
   staff?: { id: string; name: string; role: string };
   reviewedBy?: { id: string; name: string } | null;
+}
+
+/** Automatic paid leave of one staff member. */
+export interface BasicLeaveOverview {
+  staffId: string;
+  name: string;
+  basicPerMonth: number;
+  /** Paid leave days taken in the asked month, without saved leave. */
+  basicUsed: number;
+  savedAvailable: number;
+  savedWaiting: number;
+  nextUnlockOn: string | null;
 }
 
 export interface CreateLeaveDto {
