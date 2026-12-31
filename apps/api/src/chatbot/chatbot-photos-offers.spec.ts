@@ -42,8 +42,11 @@ describe('photos and offers: pure pieces', () => {
   it('never teaches the bot to deny a facility, and passes on what the owner wrote', () => {
     const p = buildSystemPrompt({ ...base, rules: ['EATRO has a dedicated smoking zone.'] });
     expect(p).not.toContain("We don't have outdoor seating");
-    expect(p).toContain('Never say we have it and never say we don\'t');
+    expect(p).toContain('never say we have it and never say we don\'t');
     expect(p).toContain('- EATRO has a dedicated smoking zone.');
+    // Naming it as an example of something unknown made a weaker model answer "not sure" despite the rule.
+    expect(p).not.toContain('smoking area');
+    expect(p).toContain('do not say you are unsure');
   });
 
   it('puts running offers in the brief, without an end date the post never gave', () => {
