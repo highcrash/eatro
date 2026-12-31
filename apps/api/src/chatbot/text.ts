@@ -148,17 +148,9 @@ const PHRASES = {
     en: 'Is it one of these?',
     bn: 'এগুলোর কোনোটি কি?',
   },
-  visionNone: {
-    en: "Thanks for the photo. I couldn't match it to a dish on our menu, so I've asked a team member to take a look.",
-    bn: 'ছবির জন্য ধন্যবাদ। মেনুর কোনো খাবারের সাথে মেলাতে পারিনি, তাই আমাদের টিমের একজনকে দেখতে বলেছি।',
-  },
-  imageOff: {
-    en: 'Thanks for the photo. Could you type the dish name or your question? A team member will also take a look.',
-    bn: 'ছবির জন্য ধন্যবাদ। খাবারের নাম বা আপনার প্রশ্নটি লিখে দেবেন? আমাদের টিমও দেখে নেবে।',
-  },
-  imageLimit: {
-    en: "I can't read more photos today. Please type your question and I'll help.",
-    bn: 'আজ আর ছবি দেখতে পারছি না। প্রশ্নটি লিখে দিন, আমি সাহায্য করব।',
+  photoToStaff: {
+    en: "Thanks for the photo. I've passed it to our team, and they'll reply to you here. If you have a question about it, please type it and I'll help.",
+    bn: 'ছবির জন্য ধন্যবাদ। আমাদের টিমকে দেখতে দিয়েছি, তারা এখানেই জানাবে। কোনো প্রশ্ন থাকলে লিখে দিন, আমি সাহায্য করব।',
   },
   voice: {
     en: "Sorry, I can't listen to voice messages. Could you type your question? A team member will also take a look.",

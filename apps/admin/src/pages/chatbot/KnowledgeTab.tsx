@@ -122,10 +122,10 @@ function Rules() {
     <section className="space-y-3">
       <div>
         <h2 className="font-display text-2xl text-white tracking-wide">TEACH THE BOT</h2>
-        <p className={HINT}>Facts and rules in plain words, one per line. The bot follows them and may tell customers. Every save is kept, so you can undo.</p>
+        <p className={HINT}>Facts and rules in plain words, one per line. The bot follows them and may tell customers. Write what you have and what you don't: smoking area, parking, delivery, prayer space, kids' area. If it isn't written here, the bot says it will check with the team. Every save is kept, so you can undo. Offers have their own tab.</p>
       </div>
       <textarea value={text} onChange={(e) => setText(e.target.value)} rows={7} className={`w-full ${INPUT}`}
-        placeholder={'Outside cake is allowed for birthdays; tell us when booking.\nWe do not deliver ourselves; order through Foodpanda.\nParties over 30 guests need a ৳5,000 advance.\nWe have free parking for 6 cars.'} />
+        placeholder={'Outside cake is allowed for birthdays; tell us when booking.\nWe do not deliver ourselves; order through Foodpanda.\nParties over 30 guests need a ৳5,000 advance.\nWe have free parking for 6 cars.\nWe have a separate smoking area.'} />
       <div className="flex gap-3 items-center">
         <button onClick={() => save.mutate()} disabled={!dirty || save.isPending} className={PRIMARY}>Save rules</button>
         <button onClick={() => setShowHistory((s) => !s)} className={GHOST}>{showHistory ? 'Hide' : 'Show'} earlier versions</button>

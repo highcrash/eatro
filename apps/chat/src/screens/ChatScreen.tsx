@@ -1,6 +1,7 @@
 import { BadgeCheck, CalendarDays, ChevronDown, ChevronUp, MoreVertical, Phone, Send } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { Attachments } from '../Attachments';
 import { api } from '../lib/api';
 import { CHANNEL_LABEL, taka, type ChatMessage, type ConversationDetail } from '../lib/types';
 import { Button, ErrorLine, Header } from '../ui';
@@ -35,8 +36,9 @@ function Bubble({ m, onApprove, onDiscard }: { m: ChatMessage; onApprove: (text:
           <textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} className="w-full min-w-[220px] rounded-lg border border-ink-line p-2 text-[15px] text-ink focus:outline-none" />
         ) : (
           <>
-            {m.hasImage && <div className="text-xs opacity-70 mb-1">📷 photo</div>}
-            {m.text}
+            {m.hasImage && !m.attachments?.length && <div className="text-xs opacity-70 mb-1">📷 photo (not saved here; open it in the Page inbox or WhatsApp)</div>}
+            <Attachments files={m.attachments} />
+            {m.attachments?.length && /^\[[^\]]*\]$/.test(m.text) ? null : m.text}
           </>
         )}
         {m.cards && m.cards.length > 0 && (

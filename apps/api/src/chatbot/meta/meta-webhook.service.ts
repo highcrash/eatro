@@ -1,9 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { downloadImage } from '../image-fetch';
+import type { FileKind, IncomingFile } from '../chat-files.service';
+import { downloadFile } from '../image-fetch';
 import { createHmac, timingSafeEqual } from 'crypto';
 
 import { PrismaService } from '../../prisma/prisma.service';
-import type { AiImage } from '../ai/ai.types';
 import { ChatbotService } from '../chatbot.service';
 import { CommentService } from '../comment.service';
 import type { PostRef } from '../post-context.service';
@@ -89,19 +89,23 @@ export class MetaWebhookService {
     if (!from || from === ownId) return;
 
     let text = msg?.text ?? ev.postback?.title ?? '';
-    let image: AiImage | null = null;
+    const files: IncomingFile[] = [];
     let hasPhoto = false;
     let voice = false;
+    let unsupported = false;
     let sharedPost: PostRef | null = null;
     for (const a of msg?.attachments ?? []) {
       const p = a.payload ?? {};
       if (a.type === 'image') {
         if (p.sticker_id != null) continue;
         hasPhoto = true;
-        const settings = await this.chatbot.getSettings(branchId);
-        if (settings.visionEnabled && p.url) image = await downloadImage(p.url).catch(() => null);
+        await this.fetchInto(files, 'IMAGE', p.url);
       } else if (a.type === 'audio') {
         voice = true;
+        await this.fetchInto(files, 'AUDIO', p.url);
+      } else if (a.type === 'video' || a.type === 'file') {
+        unsupported = true;
+        await this.fetchInto(files, a.type === 'video' ? 'VIDEO' : 'FILE', p.url);
       } else if (['share', 'ig_post', 'post', 'fallback', 'ig_reel', 'reel', 'template'].includes(a.type ?? '')) {
         sharedPost = { postId: p.ig_post_media_id ?? p.id ?? null, url: p.url ?? null, title: p.title ?? null };
       } else if (a.type === 'story_mention') {
@@ -109,7 +113,12 @@ export class MetaWebhookService {
       }
     }
     if (msg?.sticker_id != null && !text) return; // thumbs-up and stickers
-    if (!text && !hasPhoto && !voice && !sharedPost) {
+    // A photo sent as a file is still a photo.
+    if (unsupported && files.some((f) => f.kind === 'IMAGE')) {
+      hasPhoto = true;
+      unsupported = files.some((f) => f.kind === 'VIDEO' || f.kind === 'FILE');
+    }
+    if (!text && !hasPhoto && !voice && !sharedPost && !unsupported) {
       if (msg?.is_unsupported) text = '[a message type the assistant cannot read]';
       else return;
     }
@@ -126,13 +135,24 @@ export class MetaWebhookService {
       channel,
       externalUserId: from,
       text,
-      image,
-      hasPhoto: hasPhoto && !image,
+      files,
+      hasPhoto,
       voice,
+      unsupported,
       sharedPost,
       externalId: msg?.mid ?? ev.postback?.mid ?? null,
       customerName,
     });
+  }
+
+  /** Downloads one attachment. A failed download is only logged: the customer still gets an answer. */
+  private async fetchInto(files: IncomingFile[], kind: FileKind, url: string | undefined) {
+    if (!url || files.length >= 10) return;
+    const file = await downloadFile(url).catch((err: Error) => {
+      this.logger.warn(`Attachment not downloaded: ${err.message}`);
+      return null;
+    });
+    if (file) files.push({ ...file, kind: kind === 'FILE' && file.mimeType.startsWith('image/') ? 'IMAGE' : kind });
   }
 
   private async onChange(branchId: string, object: 'page' | 'instagram', ownId: string, ch: Change) {

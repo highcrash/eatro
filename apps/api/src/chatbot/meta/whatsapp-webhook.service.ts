@@ -3,15 +3,19 @@ import { Injectable, Logger } from '@nestjs/common';
 import { normalizePhone } from '../../customer/customer.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { WhatsAppService } from '../../whatsapp/whatsapp.service';
-import type { AiImage, AiImageMediaType } from '../ai/ai.types';
+import { FileKind, IncomingFile, MAX_FILE_BYTES } from '../chat-files.service';
 import { ChatbotService } from '../chatbot.service';
 
+interface WaMedia { id?: string; caption?: string; mime_type?: string; filename?: string }
 interface WaMessage {
   from?: string;
   id?: string;
   type?: string;
   text?: { body?: string };
-  image?: { id?: string; caption?: string; mime_type?: string };
+  image?: WaMedia;
+  audio?: WaMedia;
+  video?: WaMedia;
+  document?: WaMedia;
   button?: { text?: string };
   interactive?: { button_reply?: { title?: string }; list_reply?: { title?: string } };
   context?: { referred_product?: unknown };
@@ -32,7 +36,6 @@ export interface WhatsAppWebhookBody {
   }[];
 }
 
-const MAX_PHOTO_BYTES = 4_500_000;
 const UNSUPPORTED = ['location', 'contacts', 'document', 'video', 'order', 'unsupported'];
 
 /** WhatsApp Cloud API events: customer messages become chats; delivery statuses are ignored. */
@@ -73,18 +76,19 @@ export class WhatsAppWebhookService {
     if (m.type === 'reaction' || m.type === 'sticker' || m.type === 'system') return;
 
     let text = m.text?.body ?? m.button?.text ?? m.interactive?.button_reply?.title ?? m.interactive?.list_reply?.title ?? '';
-    let image: AiImage | null = null;
-    let hasPhoto = false;
-    if (m.type === 'image') {
-      hasPhoto = true;
-      text = m.image?.caption ?? '';
-      const settings = await this.chatbot.getSettings(branchId);
-      if (settings.visionEnabled && m.image?.id && token) {
-        const file = await this.whatsApp.downloadMedia({ mediaId: m.image.id, accessToken: token.trim(), maxBytes: MAX_PHOTO_BYTES }).catch(() => null);
-        if (file) {
-          const type = (['image/jpeg', 'image/png', 'image/gif', 'image/webp'].includes(file.mimeType) ? file.mimeType : 'image/jpeg') as AiImageMediaType;
-          image = { mediaType: type, data: file.data.toString('base64') };
-        }
+    const files: IncomingFile[] = [];
+    // A photo sent as a document is still a photo.
+    const hasPhoto = m.type === 'image' || (m.type === 'document' && !!m.document?.mime_type?.startsWith('image/'));
+    const media = m.type === 'image' ? m.image : m.type === 'audio' ? m.audio : m.type === 'video' ? m.video : m.type === 'document' ? m.document : undefined;
+    if (media) {
+      text = media.caption ?? '';
+      const kind: FileKind = hasPhoto ? 'IMAGE' : m.type === 'audio' ? 'AUDIO' : m.type === 'video' ? 'VIDEO' : 'FILE';
+      if (media.id && token) {
+        const file = await this.whatsApp.downloadMedia({ mediaId: media.id, accessToken: token.trim(), maxBytes: MAX_FILE_BYTES }).catch((err: Error) => {
+          this.logger.warn(`WhatsApp file not downloaded: ${err.message}`);
+          return null;
+        });
+        if (file) files.push({ kind, mimeType: file.mimeType.split(';')[0].trim(), data: file.data, fileName: media.filename ?? null });
       }
     }
 
@@ -93,10 +97,10 @@ export class WhatsAppWebhookService {
       channel: 'WHATSAPP',
       externalUserId: m.from,
       text,
-      image,
-      hasPhoto: hasPhoto && !image,
+      files,
+      hasPhoto,
       voice: m.type === 'audio',
-      unsupported: UNSUPPORTED.includes(m.type ?? ''),
+      unsupported: !hasPhoto && UNSUPPORTED.includes(m.type ?? ''),
       externalId: m.id,
       customerName: name,
       knownPhone: normalizePhone(m.from),

@@ -159,7 +159,9 @@ describe('whatsapp: webhook and replies', () => {
     await post(payload([{ from: waNumber(3), id: `${runId}-3`, type: 'image', image: { id: 'media-1', mime_type: 'image/jpeg' } }]));
     await settle(() => wa.sendText.mock.calls.length > 0);
     expect(wa.sendText.mock.calls[0][0].body).toContain('Thanks for the photo');
-    expect(wa.downloadMedia).not.toHaveBeenCalled(); // photo recognition is off
+    // Photo recognition is off: the photo is fetched for staff to see, but no AI looks at it.
+    expect(wa.downloadMedia).toHaveBeenCalledWith(expect.objectContaining({ mediaId: 'media-1' }));
+    expect(ai.complete).not.toHaveBeenCalled();
 
     wa.sendText.mockClear();
     await post(payload([{ from: waNumber(4), id: `${runId}-4`, type: 'audio', audio: { id: 'a' } }]));

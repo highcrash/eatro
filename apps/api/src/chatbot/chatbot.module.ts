@@ -23,6 +23,8 @@ import { MetaAccountService } from './meta/meta-account.service';
 import { MetaWebhookService } from './meta/meta-webhook.service';
 import { MetaClient } from './meta/meta.client';
 import { PostContextService } from './post-context.service';
+import { ChatFilesService, ChatFileStore } from './chat-files.service';
+import { OfferService } from './offer.service';
 import { ChatbotScheduler } from './chatbot.scheduler';
 import { ChatbotService } from './chatbot.service';
 import { MenuContextService } from './menu-context';
@@ -52,6 +54,9 @@ import { ChatVerificationService } from './verification.service';
     WebPushSender,
     PushService,
     ChatVerificationService,
+    ChatFileStore,
+    ChatFilesService,
+    OfferService,
   ],
   exports: [ChatbotService],
 })

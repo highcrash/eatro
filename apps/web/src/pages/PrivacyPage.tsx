@@ -58,7 +58,7 @@ export default function PrivacyPage() {
             <li>Your name and phone number when you book a table, order, join our loyalty or membership programme, or give them to us in a chat.</li>
             <li>Booking details: date, time, number of guests and any notes.</li>
             <li>Your orders and visits, so we can apply loyalty points, membership discounts and keep receipts.</li>
-            <li>Messages you send us on our website chat, Facebook Messenger, Instagram or WhatsApp, including photos you choose to send.</li>
+            <li>Messages you send us on our website chat, Facebook Messenger, Instagram or WhatsApp, including photos, voice messages and files you choose to send. Only our team can open them.</li>
             <li>Basic website usage data through Facebook Pixel and Google Analytics when they are enabled, to understand which pages are visited.</li>
           </ul>
         </Section>
@@ -97,7 +97,7 @@ export default function PrivacyPage() {
         </Section>
 
         <Section title="How long we keep it">
-          <p>Chat conversations are deleted automatically {days} days after the last message. Booking, order and customer records are kept for our business and tax records.</p>
+          <p>Chat conversations, with any photos and files in them, are deleted automatically {days} days after the last message. Booking, order and customer records are kept for our business and tax records.</p>
         </Section>
 
         <Section title="Your choices">

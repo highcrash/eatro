@@ -10,7 +10,7 @@ import { MenuContextService } from '../menu-context';
 import { buildSystemPrompt, buildVisionPrompt, contextLine } from '../prompt';
 import { ownerAmounts, parseAiReply } from '../reply';
 import { decryptSecret, encryptSecret, keyHint, secretsKey } from '../secrets';
-import { parseVisionMatches } from '../chatbot.service';
+import { parsePhotoReading } from '../photo-reading';
 import { AiRouterService } from './ai-router.service';
 import { AiError, AiImageMediaType } from './ai.types';
 import { CHAT_SELF_TEST, scoreChatCase, SELF_TEST_PASS_SCORE, SelfTestCaseResult } from './model-selftest';
@@ -371,7 +371,7 @@ export class AiAdminService {
             { system: buildVisionPrompt(branch.name, menu), messages: [{ role: 'user', content: 'Which dish is this?', images: [image] }] },
             { outcome: 'TEST' },
           );
-          const matches = parseVisionMatches(res.text, menu);
+          const matches = parsePhotoReading(res.text, menu)?.matches;
           const top = matches?.[0] ? menu.byRef.get(matches[0].ref) : null;
           const passed = !!top && (top.itemId === unit!.itemId || top.imageUrl === unit!.imageUrl);
           results.push({ name, passed, note: passed ? null : matches ? `picked ${top?.name ?? 'nothing'}` : 'reply was not in the required format', reply: res.text.slice(0, 200), latencyMs: res.latencyMs });

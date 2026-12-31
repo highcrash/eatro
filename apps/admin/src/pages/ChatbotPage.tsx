@@ -9,11 +9,12 @@ import ConnectTab from './chatbot/ConnectTab';
 import InboxTab from './chatbot/InboxTab';
 import KnowledgeTab from './chatbot/KnowledgeTab';
 import LeadsTab from './chatbot/LeadsTab';
+import OffersTab from './chatbot/OffersTab';
 import ReportsTab from './chatbot/ReportsTab';
 import SettingsTab from './chatbot/SettingsTab';
 
-type Tab = 'inbox' | 'comments' | 'complaints' | 'leads' | 'knowledge' | 'connect' | 'ai' | 'settings' | 'reports';
-const TABS: Tab[] = ['inbox', 'comments', 'complaints', 'leads', 'knowledge', 'connect', 'ai', 'settings', 'reports'];
+type Tab = 'inbox' | 'comments' | 'complaints' | 'leads' | 'offers' | 'knowledge' | 'connect' | 'ai' | 'settings' | 'reports';
+const TABS: Tab[] = ['inbox', 'comments', 'complaints', 'leads', 'offers', 'knowledge', 'connect', 'ai', 'settings', 'reports'];
 
 export default function ChatbotPage() {
   const role = useAuthStore((s) => s.user?.role);
@@ -38,6 +39,7 @@ export default function ChatbotPage() {
     { key: 'comments', label: 'Comments', show: true },
     { key: 'complaints', label: 'Complaints', show: true },
     { key: 'leads', label: 'Party Enquiries', show: true },
+    { key: 'offers', label: 'Offers', show: true },
     { key: 'knowledge', label: 'Knowledge', show: true },
     { key: 'connect', label: 'Connect', show: owner },
     { key: 'ai', label: 'AI Models', show: owner },
@@ -63,6 +65,7 @@ export default function ChatbotPage() {
       {tab === 'comments' && <CommentsTab />}
       {tab === 'complaints' && <ComplaintsTab />}
       {tab === 'leads' && <LeadsTab />}
+      {tab === 'offers' && <OffersTab />}
       {tab === 'knowledge' && <KnowledgeTab />}
       {tab === 'connect' && owner && <ConnectTab result={fbResult} />}
       {tab === 'ai' && owner && <AiModelsTab />}

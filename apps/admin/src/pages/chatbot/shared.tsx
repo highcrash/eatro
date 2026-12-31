@@ -24,6 +24,8 @@ export const CHANNEL_COLOR: Record<ChatChannel, string> = { WEB: '#999', MESSENG
 
 export interface MenuCard { name: string; price: number; wasPrice: number | null; imageUrl: string | null; url: string }
 
+export interface ChatAttachment { id: string; kind: 'IMAGE' | 'AUDIO' | 'VIDEO' | 'FILE'; mimeType: string; fileName: string | null; size: number }
+
 export interface ChatMessage {
   id: string;
   sender: 'CUSTOMER' | 'BOT' | 'STAFF';
@@ -32,6 +34,7 @@ export interface ChatMessage {
   text: string;
   cards: MenuCard[] | null;
   hasImage: boolean;
+  attachments?: ChatAttachment[];
   createdAt: string;
   staffName?: string | null;
   aiConnectionName?: string | null;

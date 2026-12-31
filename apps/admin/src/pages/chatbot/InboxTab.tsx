@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bot, Hand, Image as ImageIcon, Search, Send, User } from 'lucide-react';
 
 import { api } from '../../lib/api';
+import Attachments from './Attachments';
 import { Cards, ChannelBadge, chime, ConversationDetail, ConversationSummary, fmtTime, friendly, GHOST, HINT, INPUT, PRIMARY, taka } from './shared';
 
 const FILTERS = [
@@ -139,10 +140,11 @@ function Thread({ id, onChange }: { id: string; onChange: () => void }) {
                   {m.sender === 'CUSTOMER' ? 'Customer' : m.sender === 'STAFF' ? (m.staffName ?? 'Staff') : m.status === 'SHADOW' ? `Trial model ${m.aiConnectionName ?? ''} (not sent)` : m.status === 'DRAFT' ? 'Suggested reply (not sent)' : `Bot · ${(m.source ?? '').replace('_', ' ').toLowerCase()}`}
                   <span className="ml-2 normal-case tracking-normal">{fmtTime(m.createdAt)}</span>
                 </p>
-                {m.hasImage && <p className="text-[#888] text-xs font-body flex items-center gap-1"><ImageIcon size={12} /> sent a photo</p>}
+                {m.hasImage && !m.attachments?.length && <p className="text-[#888] text-xs font-body flex items-center gap-1"><ImageIcon size={12} /> sent a photo (not saved here; open it in the Page inbox or WhatsApp)</p>}
+                <Attachments files={m.attachments} />
                 {editing?.id === m.id ? (
                   <textarea value={editing.text} onChange={(e) => setEditing({ id: m.id, text: e.target.value })} rows={4} className={`w-full ${INPUT}`} />
-                ) : (
+                ) : m.attachments?.length && /^\[[^\]]*\]$/.test(m.text) ? null : (
                   <p className="text-white text-sm font-body whitespace-pre-wrap">{m.text}</p>
                 )}
                 <Cards cards={m.cards} />

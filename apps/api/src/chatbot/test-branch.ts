@@ -22,6 +22,7 @@ export async function deleteTestBranch(prisma: PrismaService, branchId: string):
   await prisma.customer.deleteMany({ where: { branchId } });
   await prisma.chatComplaint.deleteMany({ where: { branchId } });
   await prisma.chatComment.deleteMany({ where: { branchId } });
+  await prisma.chatOffer.deleteMany({ where: { branchId } });
   await prisma.chatPostContext.deleteMany({ where: { branchId } });
   await prisma.chatUnanswered.deleteMany({ where: { branchId } });
   await prisma.chatQuickReply.deleteMany({ where: { branchId } });

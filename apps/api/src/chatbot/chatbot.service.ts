@@ -9,11 +9,15 @@ import { WhatsAppService } from '../whatsapp/whatsapp.service';
 import { RestoraPosGateway } from '../ws-gateway/restora-pos.gateway';
 import { AiRouterService, AiRunResult } from './ai/ai-router.service';
 import type { AiImage, AiMessage, AiRequest } from './ai/ai.types';
-import { CHAT_COMPLAINT_LINE, complaintLevel, topicOf } from './classify';
+import { ChatFilesService, fileLabel, IncomingFile, toAiImage } from './chat-files.service';
+import { CHAT_COMPLAINT_LINE, classifyComment, complaintLevel, topicOf } from './classify';
 import { ComplaintService } from './complaint.service';
 import { MenuCard, MenuContextService, MenuSnapshot, toCard } from './menu-context';
 import { MetaAccountService } from './meta/meta-account.service';
 import { MetaClient, MetaError } from './meta/meta.client';
+import { OfferService } from './offer.service';
+import { offerLine } from './offers';
+import { parsePhotoReading, photoNote } from './photo-reading';
 import { PostContextService, PostRef } from './post-context.service';
 import { PushService } from './push/push.service';
 import { formatPartyQuote, priceParty } from './party-planner';
@@ -28,8 +32,9 @@ export interface IncomingMessage {
   channel: ChatChannel;
   externalUserId: string;
   text: string;
-  image?: AiImage | null;
-  /** A photo arrived but was not downloaded (photo recognition is off). */
+  /** Photos, voice notes and files, as downloaded from the channel. */
+  files?: IncomingFile[];
+  /** A photo arrived, even if it could not be downloaded. */
   hasPhoto?: boolean;
   /** The customer shared a Facebook/Instagram post into the chat. */
   sharedPost?: PostRef | null;
@@ -96,11 +101,22 @@ export interface HandleResult {
   status: 'REPLIED' | 'DRAFTED' | 'HUMAN' | 'OFF' | 'DUPLICATE' | 'CAPPED' | 'MERGED';
 }
 
+/** The photos in the messages being answered. */
+interface BurstPhotos {
+  /** Messages with a photo, including any that could not be downloaded. */
+  ids: string[];
+  images: AiImage[];
+}
+
+/** Photos sent close together that the AI looks at in one go. */
+const MAX_PHOTOS_READ = 4;
+/** Photos wait in memory only until their message is answered. */
+const PHOTO_WAIT_MS = 10 * 60_000;
 const HISTORY_LIMIT = 12;
 /** At most this many messages from one burst are answered together. */
 const BURST_MAX = 6;
 /** Rows that stand in for a photo, voice note or shared post; not something to answer as text. */
-const PLACEHOLDER = /^\[(photo|voice message|verification code|shared a post[^\]]*)\]$/;
+const PLACEHOLDER = /^\[(photo|voice message|video|location or contact|verification code|(file|shared a post)[^\]]*)\]$/;
 /** What a verification code is stored as, so the code itself never reaches the AI or the inbox. */
 const CODE_PLACEHOLDER = '[verification code]';
 /** The bot offers the welcome coupon at most this often per chat. */
@@ -147,6 +163,8 @@ export class ChatbotService {
   burstWaitMs = Number(process.env.CHAT_BURST_WAIT_MS ?? 4000);
   /** One reply at a time per chat, so each reply sees the one before it. */
   private readonly turns = new Map<string, Promise<unknown>>();
+  /** Photos waiting to be answered, by message id. */
+  private readonly photos = new Map<string, { images: AiImage[]; at: number }>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -162,6 +180,8 @@ export class ChatbotService {
     private readonly whatsApp: WhatsAppService,
     private readonly push: PushService,
     private readonly verify: ChatVerificationService,
+    private readonly files: ChatFilesService,
+    private readonly offers: OfferService,
   ) {}
 
   /** Live values for {placeholders} in pre-ready answers. */
@@ -255,11 +275,17 @@ export class ChatbotService {
         ...(conv.status === 'CLOSED' ? { status: 'BOT' } : {}),
       },
     });
-    const hasImage = !!msg.image || !!msg.hasPhoto;
-    const shown = text || (hasImage ? '[photo]' : msg.voice ? '[voice message]' : msg.sharedPost ? `[shared a post${msg.sharedPost.title ? `: ${msg.sharedPost.title}` : ''}]` : '');
+    const files = await this.files.prepare(msg.files);
+    const images = files.filter((f) => f.kind === 'IMAGE').map(toAiImage);
+    const hasImage = images.length > 0 || !!msg.hasPhoto;
+    const label = fileLabel(files) || (msg.unsupported ? '[location or contact]' : '');
+    const shown = text || (hasImage ? '[photo]' : msg.voice ? '[voice message]' : msg.sharedPost ? `[shared a post${msg.sharedPost.title ? `: ${msg.sharedPost.title}` : ''}]` : label);
     const saved = await this.prisma.chatMessage.create({
       data: { conversationId: conv.id, sender: 'CUSTOMER', text: shown, hasImage, externalId: msg.externalId ?? null },
     });
+
+    // Test chats are throwaway, so their photos are not kept.
+    if (!msg.isTest) await this.files.save(msg.branchId, conv.id, saved.id, files);
 
     if (!msg.isTest && this.staffHandling(conv, now)) {
       await this.prisma.chatConversation.update({ where: { id: conv.id }, data: { staffUnread: { increment: 1 } } });
@@ -268,11 +294,13 @@ export class ChatbotService {
     }
 
     // Social chats: wait a moment for the rest of a burst, then answer it once.
-    // Photos, voice notes and shared posts are answered straight away and take
-    // any waiting text with them.
+    // Photos wait too, so "eta koto?" typed right after a photo, or five photos in
+    // a row, get one reply. Voice notes, files and shared posts are answered
+    // straight away and take anything waiting with them.
     const burst = !msg.isTest && msg.channel !== 'WEB';
-    const plainText = !hasImage && !msg.voice && !msg.sharedPost && !msg.unsupported;
-    if (burst && plainText) {
+    const waits = !msg.voice && !msg.sharedPost && !msg.unsupported;
+    if (images.length > 0) this.holdPhotos(saved.id, images);
+    if (burst && waits) {
       if (this.burstWaitMs > 0) await wait(this.burstWaitMs);
       const newer = await this.prisma.chatMessage.count({ where: { conversationId: conv.id, sender: 'CUSTOMER', createdAt: { gt: saved.createdAt } } });
       if (newer > 0) return { conversationId: conv.id, reply: null, status: 'MERGED' };
@@ -285,10 +313,21 @@ export class ChatbotService {
         this.notify(msg.branchId, conv.id);
         return { conversationId: conv.id, reply: null, status: 'HUMAN' };
       }
-      const answering = burst ? await this.unanswered(conv.id, saved) : { ids: [saved.id], earlier: [] as string[] };
+      const answering = burst ? await this.unanswered(conv.id, saved) : { ids: [saved.id], earlier: [] as string[], photoIds: [] as string[] };
       const combined = [...answering.earlier, text].filter(Boolean).join('\n');
-      return this.answer(current, settings, mode, msg, combined, { ids: answering.ids, until: saved.createdAt });
+      const photoIds = [...answering.photoIds, ...(hasImage ? [saved.id] : [])];
+      const photos: BurstPhotos = { ids: photoIds, images: photoIds.flatMap((id) => this.photos.get(id)?.images ?? []) };
+      try {
+        return await this.answer(current, settings, mode, msg, combined, { ids: answering.ids, until: saved.createdAt }, photos);
+      } finally {
+        for (const id of photoIds) this.photos.delete(id);
+      }
     });
+  }
+
+  private holdPhotos(messageId: string, images: AiImage[]) {
+    for (const [id, p] of this.photos) if (Date.now() - p.at > PHOTO_WAIT_MS) this.photos.delete(id);
+    this.photos.set(messageId, { images, at: Date.now() });
   }
 
   private staffHandling(conv: ChatConversation, now: Date): boolean {
@@ -309,7 +348,7 @@ export class ChatbotService {
   }
 
   /** The customer's messages since the last reply (sent or drafted), oldest first, ending with `upTo`. */
-  private async unanswered(conversationId: string, upTo: { id: string; createdAt: Date }): Promise<{ ids: string[]; earlier: string[] }> {
+  private async unanswered(conversationId: string, upTo: { id: string; createdAt: Date }): Promise<{ ids: string[]; earlier: string[]; photoIds: string[] }> {
     const lastReply = await this.prisma.chatMessage.findFirst({
       where: { conversationId, sender: { in: ['BOT', 'STAFF'] }, status: { in: ['SENT', 'DRAFT'] } },
       orderBy: { createdAt: 'desc' },
@@ -319,10 +358,10 @@ export class ChatbotService {
       where: { conversationId, sender: 'CUSTOMER', id: { not: upTo.id }, createdAt: { lte: upTo.createdAt, ...(lastReply ? { gt: lastReply.createdAt } : {}) } },
       orderBy: { createdAt: 'desc' },
       take: BURST_MAX - 1,
-      select: { id: true, text: true },
+      select: { id: true, text: true, hasImage: true },
     });
     rows.reverse();
-    return { ids: [...rows.map((r) => r.id), upTo.id], earlier: rows.map((r) => r.text.trim()).filter((t) => t && !PLACEHOLDER.test(t)) };
+    return { ids: [...rows.map((r) => r.id), upTo.id], earlier: rows.map((r) => r.text.trim()).filter((t) => t && !PLACEHOLDER.test(t)), photoIds: rows.filter((r) => r.hasImage).map((r) => r.id) };
   }
 
   private async answer(
@@ -332,8 +371,9 @@ export class ChatbotService {
     msg: IncomingMessage,
     text: string,
     answering: { ids: string[]; until: Date },
+    photos: BurstPhotos,
   ): Promise<HandleResult> {
-    const hasImage = !!msg.image || !!msg.hasPhoto;
+    const hasImage = photos.ids.length > 0;
 
     // WhatsApp: stop at the month's limit so replies stay inside Meta's free tier.
     if (msg.channel === 'WHATSAPP' && !msg.isTest) {
@@ -371,7 +411,8 @@ export class ChatbotService {
     }
 
     // A complaint in a private chat: one fixed line, then a person takes over.
-    const level = hasImage ? null : complaintLevel(text);
+    // With a photo too: "found hair in my food" plus the picture is still a complaint.
+    const level = complaintLevel(text);
     if (level === 'SERIOUS' || level === 'ORDINARY') {
       if (!msg.isTest) await this.complaints.fromChat(conv, text, level, topicOf(text));
       const result = await this.deliverBotReply(conv, settings, { text: CHAT_COMPLAINT_LINE[detectLang(text)], cards: [], source: 'SYSTEM' }, mode === 'SUGGEST');
@@ -389,7 +430,7 @@ export class ChatbotService {
     const picked = hasImage ? null : await this.pickOfferedTime(conv, settings, msg, text);
     if (picked) return this.deliverBotReply(conv, settings, picked, mode === 'SUGGEST');
 
-    const output = await this.compose(conv, settings, msg, text, answering);
+    const output = await this.compose(conv, settings, msg, text, answering, photos);
     if (!msg.isTest) notes.push(...(await this.verificationNotes(conv, settings, msg, text, output)));
     if (notes.length > 0) output.text = [output.text, ...notes].join('\n\n');
     return this.deliverBotReply(conv, settings, output, mode === 'SUGGEST');
@@ -509,23 +550,30 @@ export class ChatbotService {
     return conv;
   }
 
-  private async compose(conv: ChatConversation, settings: ChatbotSetting, msg: IncomingMessage, original: string, answering: { ids: string[]; until: Date }): Promise<BotOutput> {
+  private async compose(conv: ChatConversation, settings: ChatbotSetting, msg: IncomingMessage, original: string, answering: { ids: string[]; until: Date }, photos: BurstPhotos): Promise<BotOutput> {
     const isTest = !!msg.isTest;
     let text = original;
-    const lang = detectLang(text);
-    if (msg.voice && !text) {
+    const hasPhoto = photos.ids.length > 0;
+    const lang = text ? detectLang(text) : await this.chatLang(conv.id);
+    if (msg.voice && !text && !hasPhoto) {
       await this.flagStaff(conv, 'Customer sent a voice message', isTest);
       return { text: phrase('voice', lang), cards: [], source: 'SYSTEM' };
     }
-    if (msg.unsupported && !text) {
-      await this.flagStaff(conv, 'Customer sent a file, location or contact', isTest);
+    if (msg.unsupported) await this.flagStaff(conv, 'Customer sent a file, location or contact', isTest);
+    if (msg.unsupported && !text && !hasPhoto) {
       return { text: settings.fallbackText, cards: [], source: 'SYSTEM' };
     }
-    if (msg.image || msg.hasPhoto) return this.composeForImage(conv, settings, text, msg.image ?? null, lang);
+    if (hasPhoto) {
+      const seen = await this.composeForPhotos(conv, settings, text, photos, lang);
+      if ('output' in seen) return seen.output;
+      text = [text, seen.note].filter(Boolean).join('\n');
+    }
     if (msg.sharedPost) {
-      const shared = await this.composeForSharedPost(conv, msg.sharedPost, lang);
+      const offer = await this.sharedOffer(conv.branchId, msg.sharedPost);
+      const shared = offer ? null : await this.composeForSharedPost(conv, msg.sharedPost, lang);
       if (shared) return shared;
-      if (!text) text = `[The customer shared a post${msg.sharedPost.title ? `: "${msg.sharedPost.title}"` : ''} and wants to know about it]`;
+      if (offer) text = [text, `[The customer shared our own Facebook post about this offer: "${offer}"${text ? '' : '. Tell them about it'}]`].filter(Boolean).join('\n');
+      else if (!text) text = `[The customer shared a post${msg.sharedPost.title ? `: "${msg.sharedPost.title}"` : ''} and wants to know about it]`;
     }
 
     const facts = await this.branchFacts(conv.branchId);
@@ -534,7 +582,7 @@ export class ChatbotService {
     const replies = await this.prisma.chatQuickReply.findMany({ where: { branchId: conv.branchId, isActive: true }, orderBy: { priority: 'desc' } });
     // A burst ("vai, kothay apnara? 40 joner party koto?") can hold more than one
     // question, so a keyword answer is only used for a single message.
-    const quick = answering.ids.length === 1 ? matchQuickReply(text, replies) : null;
+    const quick = answering.ids.length === 1 && !hasPhoto && text === original ? matchQuickReply(text, replies) : null;
     if (quick) {
       void this.prisma.chatQuickReply.update({ where: { id: quick.id }, data: { hits: { increment: 1 } } }).catch(() => undefined);
       return {
@@ -545,14 +593,15 @@ export class ChatbotService {
     }
 
     const menu = await this.menus.get(conv.branchId);
-    const request = await this.chatRequest(conv, settings, facts, menu, text, answering);
-    const allowedAmounts = ownerAmounts(...facts.rules, settings.partyRules);
+    const offers = (await this.offers.current(conv.branchId)).map(offerLine);
+    const request = await this.chatRequest(conv, settings, facts, menu, text, answering, offers);
+    const allowedAmounts = ownerAmounts(...facts.rules, settings.partyRules, ...offers);
     let lastProblem = 'No AI connection answered';
     const outcome = await this.router.run<AiReply>(conv.branchId, 'CHAT', request, {
       conversationId: conv.id,
       conversationKey: conv.id,
       accept: (result) => {
-        const parsed = parseAiReply(result.text, text);
+        const parsed = parseAiReply(result.text, original);
         if (!parsed) {
           lastProblem = 'The AI reply could not be read';
           return null;
@@ -589,6 +638,7 @@ export class ChatbotService {
     menu: MenuSnapshot,
     text: string,
     answering: { ids: string[]; until: Date },
+    offers: string[],
   ): Promise<AiRequest> {
     const system = buildSystemPrompt({
       assistantName: settings.assistantName,
@@ -600,6 +650,7 @@ export class ChatbotService {
       rules: facts.rules,
       partyRules: settings.partyRules,
       menu,
+      offers,
       bookingSlots: this.reservations.slotTimes(await this.reservations.getSettings(conv.branchId)),
     });
 
@@ -615,7 +666,7 @@ export class ChatbotService {
     for (const m of history) {
       const role = m.sender === 'CUSTOMER' ? 'user' : 'assistant';
       if (messages.length === 0 && role === 'assistant') continue;
-      const content = m.sender === 'CUSTOMER' ? `${extractPhone(m.text).masked}${m.hasImage ? ' [sent a photo]' : ''}` : m.text;
+      const content = m.sender === 'CUSTOMER' ? `${extractPhone(m.text).masked}${m.hasImage ? (m.photoNote ? ` [photo. ${m.photoNote}]` : ' [sent a photo]') : ''}` : m.text;
       if (content.trim()) messages.push({ role, content });
     }
     const known = conv.customerId && conv.verifiedPhone ? await this.prisma.customer.findUnique({ where: { id: conv.customerId }, select: { totalOrders: true } }) : null;
@@ -631,6 +682,14 @@ export class ChatbotService {
     return { system, messages };
   }
 
+  /** The live offer a shared post is about, when the post is one the bot learned an offer from. */
+  private async sharedOffer(branchId: string, post: PostRef): Promise<string | null> {
+    const ids = [post.postId, ...((post.url ?? '').match(/\d{8,}/g) ?? [])].filter((x): x is string => !!x);
+    if (ids.length === 0) return null;
+    const offer = (await this.offers.current(branchId)).find((o) => o.postId && ids.some((id) => o.postId === id || o.postId!.endsWith(`_${id}`)));
+    return offer?.title ?? null;
+  }
+
   /** A post shared into the chat: our own posts are priced exactly, with no AI. */
   private async composeForSharedPost(conv: ChatConversation, post: PostRef, lang: ReplyLang): Promise<BotOutput | null> {
     const resolved = await this.posts.resolve(conv.branchId, conv.channel === 'INSTAGRAM' ? 'INSTAGRAM' : 'FACEBOOK', post).catch(() => null);
@@ -642,38 +701,61 @@ export class ChatbotService {
     return { text: phrase('visionChoices', lang), cards: resolved.units.slice(0, 5).map(toCard), source: 'SYSTEM' };
   }
 
-  private async composeForImage(conv: ChatConversation, settings: ChatbotSetting, text: string, image: AiImage | null, lang: ReplyLang): Promise<BotOutput> {
-    if (!settings.visionEnabled || !image) {
-      await this.flagStaff(conv, 'Customer sent a photo', conv.isTest);
-      return { text: phrase('imageOff', lang), cards: [], source: 'SYSTEM' };
-    }
+  /**
+   * A message with photos. A clear dish photo is answered from the menu
+   * directly; for anything else the reading becomes a note, and the chat AI
+   * answers with it like any other message (`note`). A photo the AI can't
+   * read always goes to staff, who can see it in the inbox.
+   */
+  private async composeForPhotos(
+    conv: ChatConversation,
+    settings: ChatbotSetting,
+    text: string,
+    photos: BurstPhotos,
+    lang: ReplyLang,
+  ): Promise<{ output: BotOutput } | { note: string }> {
+    const toStaff = async (reason: string): Promise<{ output: BotOutput } | { note: string }> => {
+      await this.flagStaff(conv, reason, conv.isTest);
+      if (text) return { note: '[The customer also sent a photo that you cannot see. A team member will look at it. Answer what they wrote; if it depends on the photo, say the team will check the photo and reply here.]' };
+      return { output: { text: phrase('photoToStaff', lang), cards: [], source: 'SYSTEM' } };
+    };
+    if (!settings.visionEnabled) return toStaff('Customer sent a photo');
+    if (photos.images.length === 0) return toStaff('Customer sent a photo that could not be downloaded');
     const since = new Date(Date.now() - 24 * 3600_000);
-    const recent = await this.prisma.chatMessage.count({ where: { conversationId: conv.id, hasImage: true, createdAt: { gte: since } } });
-    if (recent > settings.imageDailyLimit) return { text: phrase('imageLimit', lang), cards: [], source: 'SYSTEM' };
+    const recent = await this.prisma.chatMessage.count({ where: { conversationId: conv.id, hasImage: true, photoNote: { not: null }, createdAt: { gte: since } } });
+    if (recent >= settings.imageDailyLimit) return toStaff("Customer sent a photo (over the day's limit for the AI)");
 
     const facts = await this.branchFacts(conv.branchId);
     const menu = await this.menus.get(conv.branchId);
+    const images = photos.images.slice(-MAX_PHOTOS_READ);
     const request: AiRequest = {
       system: buildVisionPrompt(facts.brand, menu),
-      messages: [{ role: 'user', content: text ? `The customer wrote: ${extractPhone(text).masked}` : 'Which dish is this?', images: [image] }],
+      messages: [{ role: 'user', content: text ? `The customer wrote: ${extractPhone(text).masked}` : 'The customer wrote nothing with it.', images }],
     };
     const outcome = await this.router.run(conv.branchId, 'VISION', request, {
       conversationId: conv.id,
       conversationKey: conv.id,
-      accept: (result) => parseVisionMatches(result.text, menu),
+      accept: (result) => parsePhotoReading(result.text, menu),
     });
-    const matches = outcome?.value ?? [];
-    const [top, second] = matches;
-    if (top && top.confidence >= 0.75 && (!second || top.confidence - second.confidence >= 0.2)) {
-      const unit = menu.byRef.get(top.ref)!;
-      return { text: phrase('visionSure', lang, { name: unit.name, price: unit.price }), cards: [toCard(unit)], source: 'AI' };
+    if (!outcome) return toStaff('Photo could not be read by the AI');
+
+    const reading = outcome.value;
+    const note = photoNote(reading, menu);
+    await this.prisma.chatMessage.updateMany({ where: { id: { in: photos.ids } }, data: { photoNote: note } });
+
+    const asksPrice = !text || classifyComment(text).kind === 'PRICE';
+    const [top, second] = reading.matches;
+    if (asksPrice && images.length === 1) {
+      if (top && top.confidence >= 0.75 && (!second || top.confidence - second.confidence >= 0.2)) {
+        const unit = menu.byRef.get(top.ref)!;
+        return { output: { text: phrase('visionSure', lang, { name: unit.name, price: unit.price }), cards: [toCard(unit)], source: 'AI' } };
+      }
+      const likely = reading.matches.filter((m) => m.confidence >= 0.4);
+      if (likely.length > 0) {
+        return { output: { text: phrase('visionChoices', lang), cards: likely.map((m) => toCard(menu.byRef.get(m.ref)!)), source: 'AI' } };
+      }
     }
-    const likely = matches.filter((m) => m.confidence >= 0.4);
-    if (likely.length > 0) {
-      return { text: phrase('visionChoices', lang), cards: likely.slice(0, 3).map((m) => toCard(menu.byRef.get(m.ref)!)), source: 'AI' };
-    }
-    await this.flagStaff(conv, outcome ? 'Photo did not match the menu' : 'Photo could not be read by the AI', conv.isTest);
-    return { text: phrase('visionNone', lang), cards: [], source: outcome ? 'AI' : 'FALLBACK' };
+    return { note: `[The customer sent ${images.length > 1 ? `${images.length} photos` : 'a photo'}. ${note}.${text ? '' : ` They wrote nothing with it. Reply in ${lang === 'bn' ? 'Bangla' : 'English'}.`}]` };
   }
 
   // ── Actions the AI asked for ──────────────────────────────────────────────
@@ -1101,21 +1183,4 @@ export function monthStart(timezone: string, now = new Date()): Date {
   const localAsUtc = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour) % 24, Number(parts.minute), Number(parts.second));
   const offset = localAsUtc - Math.floor(now.getTime() / 1000) * 1000;
   return new Date(Date.UTC(Number(parts.year), Number(parts.month) - 1, 1) - offset);
-}
-
-export function parseVisionMatches(raw: string, menu: MenuSnapshot): { ref: string; confidence: number }[] | null {
-  const start = raw.indexOf('{');
-  const end = raw.lastIndexOf('}');
-  if (start < 0 || end <= start) return null;
-  try {
-    const obj = JSON.parse(raw.slice(start, end + 1)) as { matches?: { ref?: unknown; confidence?: unknown }[] };
-    if (!Array.isArray(obj.matches)) return null;
-    return obj.matches
-      .map((m) => ({ ref: String(m?.ref ?? '').trim(), confidence: Math.max(0, Math.min(1, Number(m?.confidence) || 0)) }))
-      .filter((m) => menu.byRef.has(m.ref))
-      .sort((a, b) => b.confidence - a.confidence)
-      .slice(0, 3);
-  } catch {
-    return null;
-  }
 }

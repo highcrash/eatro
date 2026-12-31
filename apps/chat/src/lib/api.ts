@@ -54,7 +54,17 @@ async function request<T>(method: string, path: string, body?: unknown, retry = 
   return (text ? JSON.parse(text) : null) as T;
 }
 
+/** A customer's photo or file: needs the same login as everything else. */
+async function blob(path: string, retry = true): Promise<Blob> {
+  const token = useAuth.getState().accessToken;
+  const res = await fetch(`${API_BASE}${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  if (res.status === 401 && retry && (await refresh())) return blob(path, false);
+  if (!res.ok) throw new ApiError(`Something went wrong (${res.status})`, res.status);
+  return res.blob();
+}
+
 export const api = {
+  blob: (path: string) => blob(path),
   get: <T>(path: string) => request<T>('GET', path),
   post: <T>(path: string, body: unknown = {}) => request<T>('POST', path, body),
   patch: <T>(path: string, body: unknown) => request<T>('PATCH', path, body),

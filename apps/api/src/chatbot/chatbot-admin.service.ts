@@ -5,7 +5,7 @@ import type { JwtPayload } from '@restora/types';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import { normalizePhone } from '../customer/customer.service';
 import { PrismaService } from '../prisma/prisma.service';
-import type { AiImage } from './ai/ai.types';
+import type { IncomingFile } from './chat-files.service';
 import { ChatbotService } from './chatbot.service';
 import { ComplaintService } from './complaint.service';
 import { MenuContextService } from './menu-context';
@@ -172,7 +172,12 @@ export class ChatbotAdminService {
   async conversation(branchId: string, id: string) {
     const c = await this.conv(branchId, id);
     const [messages, leads] = await Promise.all([
-      this.prisma.chatMessage.findMany({ where: { conversationId: id }, orderBy: { createdAt: 'asc' }, take: 300 }),
+      this.prisma.chatMessage.findMany({
+        where: { conversationId: id },
+        orderBy: { createdAt: 'asc' },
+        take: 300,
+        include: { attachments: { orderBy: { createdAt: 'asc' }, select: { id: true, kind: true, mimeType: true, fileName: true, size: true } } },
+      }),
       this.prisma.chatLead.findMany({ where: { conversationId: id }, orderBy: { createdAt: 'desc' } }),
     ]);
     const staffIds = [...new Set(messages.map((m) => m.staffId).filter((x): x is string => !!x))];
@@ -290,10 +295,10 @@ export class ChatbotAdminService {
   }
 
   /** Admin "Test bot": same pipeline as a real customer, nothing saved for real. */
-  async testBot(branchId: string, user: JwtPayload, sessionKey: string, text: string, image?: AiImage | null) {
+  async testBot(branchId: string, user: JwtPayload, sessionKey: string, text: string, photo?: IncomingFile | null) {
     if (!/^[A-Za-z0-9_-]{4,64}$/.test(sessionKey ?? '')) throw new BadRequestException('Bad test session');
-    if (!text?.trim() && !image) throw new BadRequestException('Type a message');
-    const result = await this.chatbot.handleIncoming({ branchId, channel: 'WEB', externalUserId: `test:${user.sub}:${sessionKey}`, text: text ?? '', image, isTest: true });
+    if (!text?.trim() && !photo) throw new BadRequestException('Type a message');
+    const result = await this.chatbot.handleIncoming({ branchId, channel: 'WEB', externalUserId: `test:${user.sub}:${sessionKey}`, text: text ?? '', files: photo ? [photo] : [], isTest: true });
     return result;
   }
 

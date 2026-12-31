@@ -11,10 +11,11 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { PrismaService } from '../prisma/prisma.service';
 import { AiAdminService, ConnectionInput } from './ai/ai-admin.service';
-import type { AiImage, AiImageMediaType } from './ai/ai.types';
+import { ChatFilesService, IncomingFile } from './chat-files.service';
 import { ChatbotAdminService, SettingsInput } from './chatbot-admin.service';
 import { ChatbotService } from './chatbot.service';
 import { ChatStaff, ChatStaffGuard } from './chat-staff.guard';
+import { OfferInput, OfferService } from './offer.service';
 import { PushService } from './push/push.service';
 import { extractPhone } from './text';
 import { ChatVerificationService, codeIn } from './verification.service';
@@ -29,12 +30,12 @@ const SESSION_RE = /^[A-Za-z0-9_-]{16,64}$/;
 /** About 1.5 MB of photo; the widget shrinks photos well below this. */
 const MAX_IMAGE_CHARS = 2_000_000;
 
-export function parseImage(dataUrl: unknown): AiImage | null {
+export function parseImage(dataUrl: unknown): IncomingFile | null {
   if (dataUrl == null || dataUrl === '') return null;
   if (typeof dataUrl !== 'string' || dataUrl.length > MAX_IMAGE_CHARS) throw new BadRequestException('That photo is too large');
   const m = /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
   if (!m) throw new BadRequestException('Send the photo as a JPEG, PNG or WebP image');
-  return { mediaType: m[1] as AiImageMediaType, data: m[2] };
+  return { kind: 'IMAGE', mimeType: m[1], data: Buffer.from(m[2], 'base64') };
 }
 
 // ─── Website chat widget (no login) ──────────────────────────────────────────
@@ -73,7 +74,7 @@ export class ChatbotPublicController {
     const image = parseImage(body.image);
     if (!text.trim() && !image) throw new BadRequestException('Type a message');
     if (text.length > 2000) throw new BadRequestException('That message is too long');
-    const result = await this.chatbot.handleIncoming({ branchId, channel: 'WEB', externalUserId: body.sessionId!, text, image });
+    const result = await this.chatbot.handleIncoming({ branchId, channel: 'WEB', externalUserId: body.sessionId!, text, files: image ? [image] : [] });
     if (result.status === 'OFF') throw new BadRequestException('CHAT_OFF: chat is not available right now');
     return { status: result.status, reply: result.reply ? { text: result.reply.text, cards: result.reply.cards } : null };
   }
@@ -126,7 +127,11 @@ export class ChatbotPublicController {
 @UseGuards(JwtAuthGuard, ChatStaffGuard)
 @Roles('OWNER', 'MANAGER')
 export class ChatbotAdminController {
-  constructor(private readonly svc: ChatbotAdminService) {}
+  constructor(
+    private readonly svc: ChatbotAdminService,
+    private readonly files: ChatFilesService,
+    private readonly offers: OfferService,
+  ) {}
 
   @Get('settings')
   settings(@CurrentUser() u: JwtPayload) {
@@ -148,6 +153,52 @@ export class ChatbotAdminController {
   @ChatStaff()
   conversation(@CurrentUser() u: JwtPayload, @Param('id') id: string) {
     return this.svc.conversation(u.branchId, id);
+  }
+
+  /** A photo or file the customer sent. Only for signed-in chat staff of the same branch. */
+  @Get('attachments/:id')
+  @ChatStaff()
+  async attachment(@CurrentUser() u: JwtPayload, @Param('id') id: string, @Res() res: Response) {
+    const f = await this.files.open(u.branchId, id);
+    res.set({
+      'Content-Type': f.mimeType,
+      'Content-Length': String(f.data.length),
+      'Content-Disposition': `${f.inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.fileName)}`,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'private, max-age=3600',
+    });
+    res.end(f.data);
+  }
+
+  @Get('offers')
+  listOffers(@CurrentUser() u: JwtPayload) {
+    return this.offers.list(u.branchId);
+  }
+
+  @Post('offers')
+  createOffer(@CurrentUser() u: JwtPayload, @Body() body: OfferInput) {
+    return this.offers.create(u.branchId, body ?? {}, u);
+  }
+
+  /** Reads the Page's new posts now instead of at the next 15-minute check. */
+  @Post('offers/check')
+  checkOffers(@CurrentUser() u: JwtPayload) {
+    return this.offers.checkNow(u.branchId);
+  }
+
+  @Post('offers/learning')
+  setOfferLearning(@CurrentUser() u: JwtPayload, @Body() body: { on?: boolean }) {
+    return this.offers.setLearning(u.branchId, body?.on === true);
+  }
+
+  @Patch('offers/:id')
+  updateOffer(@CurrentUser() u: JwtPayload, @Param('id') id: string, @Body() body: OfferInput) {
+    return this.offers.update(u.branchId, id, body ?? {}, u);
+  }
+
+  @Delete('offers/:id')
+  deleteOffer(@CurrentUser() u: JwtPayload, @Param('id') id: string) {
+    return this.offers.remove(u.branchId, id, u);
   }
 
   @Post('conversations/:id/reply')

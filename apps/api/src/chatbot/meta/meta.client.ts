@@ -35,6 +35,15 @@ export interface PageAccount {
   igUsername: string | null;
 }
 
+/** One post on the Page, as customers see it. */
+export interface PagePost {
+  id: string;
+  caption: string | null;
+  permalink: string | null;
+  imageUrl: string | null;
+  createdAt: Date;
+}
+
 const PAGE_FIELDS = ['messages', 'message_echoes', 'messaging_postbacks', 'feed'];
 export const LOGIN_SCOPES = [
   'pages_show_list',
@@ -179,6 +188,16 @@ export class MetaClient {
     }
     const r = await this.call<{ message?: string; permalink_url?: string; full_picture?: string }>('GET', postId, auth.pageToken, { fields: 'message,permalink_url,full_picture' });
     return { caption: r.message ?? null, permalink: r.permalink_url ?? null, imageUrl: r.full_picture ?? null };
+  }
+
+  /** The Page's own latest posts, newest first. */
+  async recentPosts(auth: MetaAuth, limit = 25): Promise<PagePost[]> {
+    const r = await this.call<{ data?: { id: string; message?: string; permalink_url?: string; full_picture?: string; created_time?: string }[] }>(
+      'GET', `${auth.pageId}/posts`, auth.pageToken, { fields: 'id,message,permalink_url,full_picture,created_time', limit },
+    );
+    return (r.data ?? [])
+      .map((p) => ({ id: p.id, caption: p.message ?? null, permalink: p.permalink_url ?? null, imageUrl: p.full_picture ?? null, createdAt: new Date(p.created_time ?? NaN) }))
+      .filter((p) => !Number.isNaN(p.createdAt.getTime()));
   }
 
   /** Recent comments on recent posts, for the catch-up check. */

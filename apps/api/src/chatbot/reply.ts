@@ -75,6 +75,8 @@ export function fixGreeting(text: string): string {
 const PROMISES_STAFF = [
   /\b(pass(ing|ed)?|forward(ing|ed)?|hand(ing|ed)?)\b[^.!?\n]{0,25}\b(to|on to|over to)\b[^.!?\n]{0,15}\b(team|manager|staff|colleague)/i,
   /\b(team|manager|staff|colleague|someone|a person)\b[^.!?\n]{0,40}\b(will|shall|is going to)\b[^.!?\n]{0,15}\b(contact|reach|call|get back|reply|follow up|look into)/i,
+  /\b(check|confirm|ask|find out)(ing)?\b[^.!?\n]{0,30}\b(with|from)\b[^.!?\n]{0,10}\b(team|manager|staff|colleague)/i,
+  /(জেনে|খোঁজ নিয়ে|কথা বলে)[^।!?\n]{0,20}(জানাচ্ছি|জানাব|জানাবো)/,
   /(টিম|ম্যানেজার|কর্মী)[^।!?\n]{0,30}(জানাচ্ছি|জানিয়েছি|জানালাম|পাঠাচ্ছি|পাঠিয়েছি|পাঠালাম|যোগাযোগ করবে|যোগাযোগ করবেন|ফোন করবে|ফোন করবেন|রিপ্লাই দেবে|রিপ্লাই দেবেন|দেখবেন|দেখবে)/,
 ];
 export function promisesStaff(text: string): boolean {

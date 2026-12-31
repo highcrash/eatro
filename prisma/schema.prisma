@@ -3322,8 +3322,10 @@ model ChatMessage {
   text           String            @db.Text
   /// Dish cards shown with the message: [{ name, price, wasPrice, imageUrl, url }]
   cards          Json?
-  /// True when the customer sent a photo. The photo itself is not stored.
+  /// True when the customer sent a photo (the file is in ChatAttachment).
   hasImage       Boolean           @default(false)
+  /// What the AI saw in the photo, so later replies in the chat know about it.
+  photoNote      String?           @db.Text
   /// The channel's own message id, so a webhook retry is not answered twice.
   externalId     String?           @unique
   aiConnectionId String?
@@ -3331,9 +3333,58 @@ model ChatMessage {
   createdAt      DateTime          @default(now())
 
   conversation ChatConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  attachments  ChatAttachment[]
 
   @@index([conversationId, createdAt])
   @@map("chat_messages")
+}
+
+/// A photo, voice note, video or file a customer sent in chat. The file is
+/// private: only signed-in chat staff can open it, and it is deleted with the chat.
+model ChatAttachment {
+  id          String   @id @default(cuid())
+  messageId   String
+  /// IMAGE | AUDIO | VIDEO | FILE
+  kind        String
+  mimeType    String
+  fileName    String?
+  size        Int
+  /// Key in Spaces, or a path under the local private folder in development.
+  storagePath String
+  createdAt   DateTime @default(now())
+
+  message ChatMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([messageId])
+  @@map("chat_attachments")
+}
+
+/// An offer the bot may tell customers about: written in admin, or read from a Facebook post.
+model ChatOffer {
+  id            String    @id @default(cuid())
+  branchId      String
+  title         String
+  details       String    @db.Text
+  /// Branch-local dates, YYYY-MM-DD. Null = no limit on that side.
+  startsOn      String?
+  endsOn        String?
+  /// The post gave no end date, so endsOn is only when the bot stops using it.
+  endAssumed    Boolean   @default(false)
+  isActive      Boolean   @default(true)
+  /// Read from a post, but staff should check it before the bot uses it.
+  needsReview   Boolean   @default(false)
+  /// ADMIN | FACEBOOK
+  source        String    @default("ADMIN")
+  postId        String?   @unique
+  permalink     String?
+  postedAt      DateTime?
+  /// Staff changed it, so an edited post no longer overwrites it.
+  editedByStaff Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([branchId, isActive])
+  @@map("chat_offers")
 }
 
 model ChatQuickReply {
@@ -3450,6 +3501,10 @@ model ChatbotSetting {
   /// Chat bookings from a verified number are confirmed straight away, up to this many guests.
   bookingAutoConfirm    Boolean               @default(true)
   bookingAutoConfirmMaxGuests Int             @default(10)
+  /// Read the Page's own Facebook posts and learn the offers in them.
+  learnOffersFromPosts  Boolean               @default(true)
+  offersCheckedAt       DateTime?
+  offersCheckError      String?
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
@@ -3660,6 +3715,9 @@ model ChatPostContext {
   fetchedAt   DateTime       @default(now())
   /// When the AI read the caption and photo because no dish name matched.
   aiCheckedAt DateTime?
+  /// When the post was read for an offer, and the caption it had then.
+  offerCheckedAt DateTime?
+  offerCaption   String?   @db.Text
 
   @@index([branchId])
   @@map("chat_post_contexts")
