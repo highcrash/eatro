@@ -141,6 +141,9 @@ export interface LeaveApplication {
   createdAt: Date;
   staff?: { id: string; name: string; role: string };
   reviewedBy?: { id: string; name: string } | null;
+  /** Pending ones only: days left of this leave, and after approving. Null when their rule does not give it. */
+  balance?: number | null;
+  balanceAfter?: number | null;
 }
 
 /** What one staff member has left of every kind of leave. */
@@ -154,7 +157,7 @@ export interface BasicLeaveOverview {
   savedAvailable: number;
   savedWaiting: number;
   nextUnlockOn: string | null;
-  /** Days left; null when their rule never gave any. */
+  /** Days left this year; null when their rule does not give this type. */
   annualLeft: number | null;
   sickLeft: number | null;
   casualLeft: number | null;

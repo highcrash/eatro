@@ -1,19 +1,19 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import type { LeaveType } from '@prisma/client';
 import type { CreateLeaveDto } from '@restora/types';
 import { PrismaService } from '../prisma/prisma.service';
 import { BasicLeaveService } from '../leave-balance/basic-leave.service';
-import { LeaveBalanceService } from '../leave-balance/leave-balance.service';
 
 @Injectable()
 export class LeaveService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly leaveBalance: LeaveBalanceService,
     private readonly basicLeave: BasicLeaveService,
   ) {}
 
-  findAll(branchId: string, staffId?: string) {
-    return this.prisma.leaveApplication.findMany({
+  /** Pending ones carry what is left of that leave, and what approving leaves. */
+  async findAll(branchId: string, staffId?: string) {
+    const leaves = await this.prisma.leaveApplication.findMany({
       where: { branchId, ...(staffId ? { staffId } : {}) },
       include: {
         staff: { select: { id: true, name: true, role: true } },
@@ -22,10 +22,23 @@ export class LeaveService {
       orderBy: { createdAt: 'desc' },
       take: 100,
     });
+    return Promise.all(leaves.map(async (l) => {
+      if (l.status !== 'PENDING' || l.type === 'UNPAID') return { ...l, balance: null, balanceAfter: null };
+      const { balance, after } = await this.basicLeave.effectOf(l.staffId, l.type, l.startDate, l.endDate);
+      return { ...l, balance, balanceAfter: after };
+    }));
   }
 
-  create(branchId: string, dto: CreateLeaveDto) {
+  /** The days left after this leave. Refuses a type the person's leave rule does not give. */
+  private async balanceAfter(staffId: string, type: LeaveType, start: Date, end: Date): Promise<number | null> {
+    const { name, hasRule, after } = await this.basicLeave.effectOf(staffId, type, start, end);
+    if (hasRule && after === null) throw new BadRequestException(`${name}'s leave rule does not give ${type.toLowerCase()} leave. Add it to the rule first, or choose another type.`);
+    return after;
+  }
+
+  async create(branchId: string, dto: CreateLeaveDto) {
     if (!(new Date(dto.endDate) >= new Date(dto.startDate))) throw new BadRequestException('The end date is before the start date');
+    if (dto.type !== 'UNPAID') await this.balanceAfter(dto.staffId, dto.type, new Date(dto.startDate), new Date(dto.endDate));
     return this.prisma.leaveApplication.create({
       data: {
         branchId,
@@ -43,12 +56,11 @@ export class LeaveService {
   }
 
   /**
-   * Approve a leave application. Decrements the staff's LeaveBalance
-   * for the requested type by the inclusive day count. Allows the
-   * balance to go negative — per the soft-warn product decision the
-   * server returns a `balanceWarning` for the admin UI to render but
-   * doesn't block the approval. UNPAID type skips the balance touch
-   * entirely (it doesn't draw from any quota).
+   * Approve a leave application. The days left are counted from the approved
+   * applications, so approving is what uses them. The balance may go
+   * negative: per the soft-warn product decision the server returns a
+   * `balanceWarning` for the admin UI but doesn't block the approval.
+   * UNPAID doesn't draw from any quota.
    */
   async approve(id: string, branchId: string, reviewerId: string) {
     const leave = await this.prisma.leaveApplication.findFirst({ where: { id, branchId } });
@@ -63,15 +75,9 @@ export class LeaveService {
       // Saved-up days are never overdrawn: they are extra paid days.
       await this.basicLeave.assertSavedLeave(branchId, leave.staffId, leave.startDate, leave.endDate);
     } else if (leave.type !== 'UNPAID') {
-      balanceAfter = await this.leaveBalance.debitForLeave(
-        branchId,
-        leave.staffId,
-        leave.type,
-        days,
-      );
-      if (balanceAfter < 0) {
-        balanceWarning = `Approved with ${Math.abs(balanceAfter).toFixed(2)} day(s) over the staff's ${leave.type} balance.`;
-      }
+      balanceAfter = await this.balanceAfter(leave.staffId, leave.type, leave.startDate, leave.endDate);
+      if (balanceAfter === null) balanceWarning = 'Approved, but this staff member has no leave rule, so nothing limits their leave.';
+      else if (balanceAfter < 0) balanceWarning = `Approved with ${Math.abs(balanceAfter)} day(s) over the staff's ${leave.type} balance for the year.`;
     }
 
     const updated = await this.prisma.leaveApplication.update({

@@ -271,7 +271,7 @@ export default function AttendancePage() {
                       </td>
                       <td className="px-4 py-3">
                         {row?.autoLeave ? (
-                          <span title={row.autoLeave === 'BASIC' ? 'Paid leave given automatically by the leave rule' : 'From an approved leave application'}
+                          <span title={row.autoLeave === 'BASIC' ? 'Paid leave given automatically by the leave rule' : row.autoLeave === 'SAVED' ? 'Paid from their saved (carried forward) days' : 'From an approved leave application'}
                             className="font-body text-[10px] tracking-widest uppercase px-2 py-0.5 bg-[#CE93D8]/20 text-[#CE93D8]">
                             {row.autoLeave === 'SAVED' ? 'Saved leave' : row.autoLeave === 'LEAVE' ? 'Approved leave' : 'Auto PL'}
                           </span>

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Plus, Pencil, Trash2, Users, X, RefreshCw } from 'lucide-react';
+import { Plus, Pencil, Trash2, Users, X } from 'lucide-react';
 import { api } from '../lib/api';
 
 const LEAVE_TYPES = ['SICK', 'CASUAL', 'ANNUAL', 'UNPAID', 'OTHER'] as const;
@@ -50,29 +50,16 @@ export default function LeaveRulesPage() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['leave-rules'] }),
   });
 
-  const accrue = useMutation({
-    mutationFn: () => api.post('/leave-balances/accrue', {}),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['leave-balances'] }),
-  });
-
   return (
     <div className="space-y-6">
       <div className="flex items-end gap-3">
         <div>
           <h1 className="font-display text-3xl text-white tracking-widest">LEAVE RULES</h1>
           <p className="text-xs text-[#999] mt-1">
-            Give staff a rule here. With automatic paid leave on, missed days turn into PL by themselves up to the monthly number. Other leave types are credited on the 1st of the month, and yearly ones on Jan 1.
+            Give staff a rule here. With automatic paid leave on, missed days turn into PL by themselves up to the monthly number. Other leave, such as sick leave, needs an application. All leave starts over on 1 January.
           </p>
         </div>
         <div className="flex-1" />
-        <button
-          onClick={() => accrue.mutate()}
-          disabled={accrue.isPending}
-          className="flex items-center gap-2 bg-[#161616] border border-[#2A2A2A] text-[#DDD9D3] px-4 py-2 text-sm hover:border-[#444] disabled:opacity-50"
-          title="Run accrual immediately for all staff with rules assigned"
-        >
-          <RefreshCw size={14} className={accrue.isPending ? 'animate-spin' : ''} /> Run Accrual Now
-        </button>
         <button
           onClick={() => setCreating(true)}
           className="flex items-center gap-2 bg-[#D62B2B] text-white px-4 py-2 text-sm hover:bg-[#b51e1e]"
@@ -80,12 +67,6 @@ export default function LeaveRulesPage() {
           <Plus size={14} /> New Rule
         </button>
       </div>
-
-      {accrue.data != null && (
-        <div className="border border-[#4CAF50]/30 bg-[#4CAF50]/10 text-[#4CAF50] px-4 py-2 text-xs">
-          Accrual ran: {(accrue.data as { monthlyCredited: number; annualCredited: number }).monthlyCredited} monthly + {(accrue.data as { monthlyCredited: number; annualCredited: number }).annualCredited} annual balance(s) credited.
-        </div>
-      )}
 
       {isLoading && <p className="text-[#999] text-sm">Loading…</p>}
 
@@ -181,10 +162,10 @@ function RuleDialog({ initial, onClose }: { initial: Rule | null; onClose: () =>
   const [plan, setPlan] = useState({
     basicPerMonth: initial?.basicFrom ? initial.basicPerMonth : 3,
     savedPerMonth: initial?.basicFrom ? initial.savedPerMonth : 1,
-    savedUnlockMonths: initial?.savedUnlockMonths ?? 4,
+    savedUnlockMonths: initial?.savedUnlockMonths ?? 3,
     basicFrom: initial?.basicFrom ?? thisMonth,
   });
-  const [entries, setEntries] = useState<Entry[]>(initial?.entries ?? []);
+  const [entries, setEntries] = useState<Entry[]>(initial?.entries ?? [{ leaveType: 'SICK', accrualPerMonth: 0, annualGrant: 6, balanceCap: null }]);
   const [error, setError] = useState<string | null>(null);
 
   const save = useMutation({
@@ -277,7 +258,7 @@ function RuleDialog({ initial, onClose }: { initial: Rule | null; onClose: () =>
                   {([
                     ['Paid days per month', 'basicPerMonth', 0, 31],
                     ['Saved for later per month', 'savedPerMonth', 0, 31],
-                    ['Saved days unlock every (months)', 'savedUnlockMonths', 1, 24],
+                    ['Saved days unlock every (months)', 'savedUnlockMonths', 1, 11],
                   ] as const).map(([label, key, min, max]) => (
                     <Field key={key} label={label}>
                       <input
@@ -303,8 +284,9 @@ function RuleDialog({ initial, onClose }: { initial: Rule | null; onClose: () =>
                   </Field>
                 </div>
                 <p className="text-[10px] text-[#666]">
-                  The first {plan.basicPerMonth} absences of each month become PL; the rest stay absent. Paid days not taken are added to that month's salary as overtime and do not carry forward.
-                  {plan.savedPerMonth > 0 && ` Every ${plan.savedUnlockMonths} full months, ${plan.savedUnlockMonths * plan.savedPerMonth} saved days unlock. Staff take them with a "Saved Leave" application on the Leave page.`}
+                  The first {plan.basicPerMonth} absences of each month become PL. Paid days not taken are added to that month's salary as overtime and do not carry forward.
+                  {plan.savedPerMonth > 0 && ` Every ${plan.savedUnlockMonths} full months, ${plan.savedUnlockMonths * plan.savedPerMonth} saved days unlock and pay for further absences by themselves. They start over on 1 January.`}
+                  {' '}Any other absence stays unpaid.
                   {' '}Attendance from {plan.basicFrom} on is updated when you save. Months with an approved salary do not change.
                 </p>
                 {entries.some((e) => e.leaveType === 'CASUAL' && e.accrualPerMonth > 0) && (
@@ -391,9 +373,9 @@ function RuleDialog({ initial, onClose }: { initial: Rule | null; onClose: () =>
           </div>
 
           <p className="text-[10px] text-[#666]">
-            <strong className="text-[#888]">Per Month</strong> credits on the 1st of every month (e.g. 4 for paid leave).
-            <strong className="text-[#888] ml-2">Annual Grant</strong> credits once on Jan 1 (e.g. 12 for sick leave upfront).
-            Use one or both per type. Balance Cap optional — leave blank for unlimited.
+            <strong className="text-[#888]">Per Month</strong> adds days every month from January.
+            <strong className="text-[#888] ml-2">Annual Grant</strong> is the number for the whole year (e.g. 6 for sick leave).
+            Staff take these with an application on the Leave page. All of it starts over on 1 January. Balance Cap is optional.
           </p>
 
           {error && <p className="text-[#ff6b6b] text-xs">{error}</p>}
@@ -418,7 +400,7 @@ function RuleDialog({ initial, onClose }: { initial: Rule | null; onClose: () =>
 
 function AssignDialog({ rule, onClose }: { rule: Rule; onClose: () => void }) {
   const qc = useQueryClient();
-  const { data: allStaff = [] } = useQuery<StaffLite[]>({
+  const { data: allStaff = [], isSuccess } = useQuery<StaffLite[]>({
     queryKey: ['staff'],
     queryFn: () => api.get('/staff'),
   });
@@ -426,19 +408,24 @@ function AssignDialog({ rule, onClose }: { rule: Rule; onClose: () => void }) {
     () => allStaff.filter((s) => s.leaveRuleId === rule.id).map((s) => s.id),
     [allStaff, rule.id],
   );
-  const [selected, setSelected] = useState<string[]>(initialAssigned);
+  // Null until something is clicked: the list may still be loading, and
+  // saving an empty one would take everybody off the rule.
+  const [picked, setSelected] = useState<string[] | null>(null);
+  const selected = picked ?? initialAssigned;
 
   const save = useMutation({
     mutationFn: () => api.post(`/leave-rules/${rule.id}/assign`, { staffIds: selected }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['staff'] });
       qc.invalidateQueries({ queryKey: ['leave-rules'] });
+      qc.invalidateQueries({ queryKey: ['basic-leave'] });
+      qc.invalidateQueries({ queryKey: ['attendance'] });
       onClose();
     },
   });
 
   const toggle = (id: string) =>
-    setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
+    setSelected(selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id]);
 
   return (
     <Backdrop onClose={onClose}>
@@ -471,12 +458,15 @@ function AssignDialog({ rule, onClose }: { rule: Rule; onClose: () => void }) {
           })}
         </div>
         <footer className="flex justify-between items-center p-4 border-t border-[#2A2A2A]">
-          <p className="text-xs text-[#888]">{selected.length} selected</p>
+          <div className="flex items-center gap-3">
+            <p className="text-xs text-[#888]">{selected.length} selected</p>
+            <button onClick={() => setSelected(allStaff.map((s) => s.id))} disabled={!isSuccess} className="text-xs text-[#4CAF50] hover:text-white disabled:opacity-50">Select all</button>
+          </div>
           <div className="flex gap-2">
             <button onClick={onClose} className="px-4 py-2 text-sm text-[#999] border border-[#2A2A2A] hover:text-white">Cancel</button>
             <button
               onClick={() => save.mutate()}
-              disabled={save.isPending}
+              disabled={save.isPending || !isSuccess}
               className="px-4 py-2 text-sm bg-[#D62B2B] text-white hover:bg-[#b51e1e] disabled:opacity-50"
             >
               {save.isPending ? 'Saving…' : 'Save Assignment'}

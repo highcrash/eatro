@@ -2937,7 +2937,8 @@ model LeaveRule {
   basicPerMonth     Int       @default(0)
   /// Extra days put aside every month, used through SAVED leave applications.
   savedPerMonth     Int       @default(0)
-  /// Saved days unlock together after this many full months.
+  /// Saved days unlock together after this many full months, counted from
+  /// January. They start over on 1 January.
   savedUnlockMonths Int       @default(4)
   /// First month the two above count from (its 1st day).
   basicFrom         DateTime? @db.Date
@@ -2957,10 +2958,10 @@ model LeaveRuleEntry {
   id              String    @id @default(cuid())
   ruleId          String
   leaveType       LeaveType
-  /// Monthly accrual — credited on the 1st of every month.
+  /// Monthly accrual, counted from January. Starts over on 1 January.
   /// 0 = no monthly accrual.
   accrualPerMonth Decimal   @default(0) @db.Decimal(6, 2)
-  /// Upfront annual grant — credited once on Jan 1 each year.
+  /// Days for the calendar year. Starts over on 1 January.
   /// 0 = none. Both fields can be non-zero (e.g. 1/month carry-over
   /// plus a Jan 1 top-up) but typically only one is used per type.
   annualGrant     Int       @default(0)
@@ -2973,6 +2974,8 @@ model LeaveRuleEntry {
   @@map("leave_rule_entries")
 }
 
+/// No longer used: days left are counted from the leave rule and the year's
+/// approved applications (leave-balance/basic-leave.ts). Kept for old data.
 model LeaveBalance {
   id                String    @id @default(cuid())
   branchId          String

@@ -34,9 +34,8 @@ export interface StaffMember extends AuditFields {
    *  generation reads earnings + deductions + thresholds from the
    *  structure instead of the legacy manual baseSalary path. */
   salaryStructureId?: string | null;
-  /** Optional leave rule assignment. When set, the accrual scheduler
-   *  credits this staff's LeaveBalance per the rule, and leave
-   *  approval soft-warns when the request exceeds the balance. */
+  /** Optional leave rule assignment. Sets their paid leave; leave
+   *  approval soft-warns when the request exceeds what is left. */
   leaveRuleId?: string | null;
   /** Job title for the ID card ("Head Chef"); `role` stays the access level. */
   designation?: string | null;

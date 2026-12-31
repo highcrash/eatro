@@ -253,7 +253,8 @@ export class LeaveRuleService {
     };
     whole(dto.basicPerMonth, 0, 31, 'Paid days per month');
     whole(dto.savedPerMonth, 0, 31, 'Saved days per month');
-    whole(dto.savedUnlockMonths, 1, 24, 'Months before saved days unlock');
+    // Saved days start over on 1 January, so a longer wait would never end.
+    whole(dto.savedUnlockMonths, 1, 11, 'Months before saved days unlock');
     if (dto.basicFrom && !/^\d{4}-(0[1-9]|1[0-2])$/.test(dto.basicFrom)) throw new BadRequestException('Counts from must be a month (YYYY-MM)');
     const automatic = (dto.basicPerMonth ?? 0) > 0 || (dto.savedPerMonth ?? 0) > 0;
     if (automatic && !dto.basicFrom) throw new BadRequestException('Choose the month the automatic paid leave counts from');

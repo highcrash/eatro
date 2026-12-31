@@ -1,16 +1,19 @@
 /**
  * Monthly paid leave ("basic leave"), pure date and counting rules.
  *
- * Example, 3 + 1 with a 4 month unlock: every month up to 3 absences are
- * paid automatically and 1 more day is saved. At the end of the 4th month
- * the 4 saved days unlock together; the staff member picks the dates.
+ * Example, 3 + 1 with a 3 month unlock: every month up to 3 absences are
+ * paid automatically and 1 more day is saved. At the end of the 3rd month
+ * the 3 saved days unlock together, and pay for absences beyond the monthly
+ * 3 by themselves. Only yearly leave such as sick leave needs an application.
+ *
+ * Every kind of leave starts over on 1 January.
  *
  * All dates are calendar days held as UTC midnight, like Attendance.date.
  */
 export interface BasicPlan {
   /** Absences a month that turn into paid leave by themselves. */
   basicPerMonth: number;
-  /** Days put aside every month. */
+  /** Days put aside every month, for absences beyond the monthly ones. */
   savedPerMonth: number;
   /** Saved days unlock together after this many full months. */
   savedUnlockMonths: number;
@@ -22,6 +25,7 @@ const DAY = 86_400_000;
 
 export const monthStart = (d: Date) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1));
 export const addMonths = (d: Date, n: number) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + n, 1));
+export const yearStart = (d: Date) => new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
 export const monthEnd = (d: Date) => new Date(addMonths(d, 1).getTime() - DAY);
 export const isoDay = (d: Date) => d.toISOString().slice(0, 10);
 
@@ -52,16 +56,37 @@ export function firstMonth(plan: BasicPlan, hireDate: Date): Date {
   return hired > plan.basicFrom ? hired : plan.basicFrom;
 }
 
-/** Saved days on a date. Only full months count: a month's day is saved when the month ends. */
+const later = (a: Date, b: Date) => (a > b ? a : b);
+const monthsFrom = (a: Date, b: Date) => (b.getUTCFullYear() - a.getUTCFullYear()) * 12 + b.getUTCMonth() - a.getUTCMonth();
+
+/**
+ * Saved days on a date. Only full months count: a month's day is saved when
+ * the month ends. They start over on 1 January, so days that would unlock
+ * after the year ends are lost.
+ */
 export function savedDays(plan: BasicPlan, hireDate: Date, asOf: Date): SavedDays {
-  const start = firstMonth(plan, hireDate);
-  const months = Math.max(0, (asOf.getUTCFullYear() - start.getUTCFullYear()) * 12 + asOf.getUTCMonth() - start.getUTCMonth());
+  const start = later(firstMonth(plan, hireDate), yearStart(asOf));
+  const months = Math.max(0, monthsFrom(start, asOf));
   const rounds = Math.floor(months / plan.savedUnlockMonths);
+  const next = addMonths(start, (rounds + 1) * plan.savedUnlockMonths);
   return {
     unlocked: rounds * plan.savedUnlockMonths * plan.savedPerMonth,
     waiting: (months - rounds * plan.savedUnlockMonths) * plan.savedPerMonth,
-    nextUnlockOn: addMonths(start, (rounds + 1) * plan.savedUnlockMonths),
+    nextUnlockOn: next.getUTCFullYear() > start.getUTCFullYear() ? addMonths(yearStart(addMonths(start, 12)), plan.savedUnlockMonths) : next,
   };
+}
+
+/** What a leave rule gives of one leave type. */
+export interface Grant { annualGrant: number; accrualPerMonth: number; balanceCap: number | null }
+
+/**
+ * Days left of a yearly or monthly leave type on a date, after the `taken`
+ * days of that year. Counted from 1 January, or from the month they joined.
+ */
+export function leaveLeft(grant: Grant, hireDate: Date, asOf: Date, taken: number): number {
+  const months = Math.max(0, monthsFrom(later(yearStart(asOf), hireDate), asOf) + 1);
+  const left = grant.annualGrant + grant.accrualPerMonth * months - taken;
+  return grant.balanceCap === null ? left : Math.min(grant.balanceCap, left);
 }
 
 export type AutoLeaveKind = 'BASIC' | 'SAVED' | 'LEAVE';
@@ -89,7 +114,8 @@ export const usesMonthlyDay = (r: { status: string; autoLeave: string | null }) 
  *   not use the monthly days, also when an admin had marked it by hand.
  * - A day of approved unpaid leave stays absent.
  * - Otherwise absences are paid, earliest first, until the monthly number is
- *   reached. Paid leave an admin set by hand counts towards that number.
+ *   reached, and after that from the `savedFree` unlocked saved days. Paid
+ *   leave an admin set by hand counts towards the monthly number.
  * - A day already paid automatically stays paid when an admin later grants
  *   an extra one by hand; it only goes back when the rule itself is lowered.
  * - `isFixed` rows (salary already approved, or an absence an admin set by
@@ -98,7 +124,7 @@ export const usesMonthlyDay = (r: { status: string; autoLeave: string | null }) 
  * `perMonth` is null when automatic monthly leave is off: only approved
  * leave is marked then.
  */
-export function planMonth(rows: LeaveRow[], perMonth: number | null, covered: Map<string, Covered>, unpaidDates: Set<string>, isFixed: (r: LeaveRow) => boolean): LeaveChange[] {
+export function planMonth(rows: LeaveRow[], perMonth: number | null, covered: Map<string, Covered>, unpaidDates: Set<string>, isFixed: (r: LeaveRow) => boolean, savedFree = 0): LeaveChange[] {
   const changes: LeaveChange[] = [];
   const set = (r: LeaveRow, status: string, autoLeave: AutoLeaveKind | null) => {
     if (r.status !== status || r.autoLeave !== autoLeave) changes.push({ id: r.id, status, autoLeave });
@@ -129,6 +155,12 @@ export function planMonth(rows: LeaveRow[], perMonth: number | null, covered: Ma
       free -= 1;
     }
     if (paid.has(r.id)) set(r, 'PAID_LEAVE', 'BASIC');
+  }
+  // Days already paid from the saved ones keep them before new ones get any.
+  const rest = basic.filter((r) => !paid.has(r.id));
+  const saved = new Set([...rest.filter((r) => r.autoLeave === 'SAVED'), ...rest.filter((r) => r.autoLeave !== 'SAVED')].slice(0, Math.max(0, savedFree)));
+  for (const r of rest) {
+    if (saved.has(r)) set(r, 'PAID_LEAVE', 'SAVED');
     else set(r, 'ABSENT', null);
   }
   return changes;
